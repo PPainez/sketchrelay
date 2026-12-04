@@ -316,14 +316,19 @@ async function pageSearch(q, type = 'video') {
 }
 async function pageWatch(id, list) {
   const known = seen.get(id) || store.get('history', []).find(x => x.id === id) || { id, title: '', thumb: thumbOf(id) };
-  const src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1${list ? '&list=' + encodeURIComponent(list) : ''}`;
+  const hosts = ['https://www.youtube-nocookie.com', 'https://www.youtube.com'];
+  let hi = store.get('playerHost', 0) % 2;
+  const srcFor = i => `${hosts[i]}/embed/${encodeURIComponent(id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${list ? '&list=' + encodeURIComponent(list) : ''}`;
+  const src = srcFor(hi);
   main.innerHTML = `<div class="watch"><div>
       <div class="player"><iframe src="${src}" title="Video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+      <div class="vs" id="pmsg" style="margin-top:8px">Video not loading? <a href="#" id="swapP" style="font-weight:600;color:var(--ink);text-decoration:underline">Switch player</a></div>
       <div class="wt" id="wt">${esc(known.title)}</div>
       <div class="owner" id="owner"></div>
       <div id="desc"></div>
       <div id="cmts"></div>
     </div><aside><h2 style="margin-top:0" id="sideT">More videos</h2><div class="side" id="side"></div></aside></div>`;
+  watchPlayer(hi, hosts, srcFor, id);
   let v = known;
   try { const full = await API.video(id); if (full) v = full; } catch (e) {}
   if (!v.title) { const o = await API.oembed(id); if (o && o.title) v = { ...v, title: o.title, channelTitle: o.author_name }; }
@@ -359,6 +364,32 @@ async function pageWatch(id, list) {
     c.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { c.querySelectorAll('[data-o]').forEach(x => x.classList.toggle('on', x === b)); loadC(b.dataset.o); });
     loadC('relevance');
   }
+}
+/* Player watchdog: YouTube's embed reports "ready" through postMessage. If it stays silent
+   (often a network filter blocking one of YouTube's addresses), switch to the other address once. */
+let readyFrom = null; const swappedIds = new Set();
+addEventListener('message', e => {
+  if (!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(e.origin)) return;
+  let d = e.data; try { if (typeof d === 'string') d = JSON.parse(d); } catch (x) { return; }
+  if (d && (d.event === 'onReady' || d.event === 'infoDelivery' || d.event === 'initialDelivery')) readyFrom = e.origin;
+});
+function watchPlayer(hi, hosts, srcFor, id) {
+  const ifr = () => document.querySelector('.player iframe');
+  const ping = () => { try { ifr().contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*'); } catch (e) {} };
+  const swap = (auto) => {
+    hi = (hi + 1) % 2; store.set('playerHost', hi); readyFrom = null;
+    ifr().src = srcFor(hi);
+    ifr().onload = ping;
+    $('#pmsg').innerHTML = auto ? 'The player didn\'t start, so it switched to YouTube\'s other player. <a href="#" id="swapP" style="font-weight:600;color:var(--ink);text-decoration:underline">Switch back</a>' : 'Switched player. <a href="#" id="swapP" style="font-weight:600;color:var(--ink);text-decoration:underline">Switch again</a>';
+    bindSwap();
+    if (auto) setTimeout(() => { if (S.vid === id && !readyFrom) $('#pmsg').innerHTML = 'Still not loading. Your network may be blocking YouTube. <a href="https://www.youtube.com/watch?v=' + esc(id) + '" target="_blank" rel="noopener" style="font-weight:600;color:var(--ink);text-decoration:underline">Open on YouTube</a>'; }, 9000);
+  };
+  const bindSwap = () => { const a = $('#swapP'); if (a) a.onclick = e => { e.preventDefault(); swap(false); }; };
+  bindSwap();
+  readyFrom = null;
+  const f = ifr(); if (f) f.onload = ping; ping();
+  let tries = 0; const iv = setInterval(() => { if (S.vid !== id || readyFrom || ++tries > 8) clearInterval(iv); else ping(); }, 1000);
+  setTimeout(() => { if (S.vid === id && !readyFrom && !swappedIds.has(id)) { swappedIds.add(id); swap(true); } }, 9000);
 }
 async function pageChannel(cid, tab = 'videos') {
   main.innerHTML = skeleton(4);
