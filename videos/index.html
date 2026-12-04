@@ -249,7 +249,7 @@ let srvDown = false, wakeT = null;
 async function srv(path) {
   clearTimeout(wakeT); wakeT = setTimeout(() => showWake(true), 3500);
   try { const d = await getJSON(SRV + path, 10 * 60e3); srvDown = false; return d; }
-  catch (e) { if (!e.status || e.status >= 500) srvDown = true; throw e; }
+  catch (e) { if (!e.status || e.status === 503 || e.status === 504) srvDown = true; throw e; }
   finally { clearTimeout(wakeT); showWake(false); }
 }
 function showWake(on) { let b = document.getElementById('wake'); if (on && !b) { b = document.createElement('div'); b.id = 'wake'; b.className = 'notice'; b.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:30;box-shadow:0 8px 24px rgba(0,0,0,.12)'; b.textContent = 'Waking up the video server, this can take up to a minute the first time…'; document.body.appendChild(b); } if (!on && b) b.remove(); }
