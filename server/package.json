@@ -1,0 +1,16 @@
+{
+  "name": "videos-server",
+  "version": "1.0.0",
+  "description": "Small API server for the Game Hub Videos app (search, channels, playlists, comments).",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "youtubei.js": "^18.3.0"
+  }
+}

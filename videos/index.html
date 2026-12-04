@@ -243,6 +243,35 @@ const API = {
   async suggest(q) { try { const d = await piped('/suggestions?query=' + encodeURIComponent(q)); return Array.isArray(d) ? d.slice(0, 8) : []; } catch (e) { return []; } },
   async oembed(id) { try { return await getJSON('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id), 24 * 3600e3); } catch (e) { return null; } }
 };
+/* ---- own server (Render). Tried first; falls back to the API key / public server if it fails ---- */
+const SRV = (window.YT_SERVER || '').trim().replace(/\/$/, '');
+let srvDown = false, wakeT = null;
+async function srv(path) {
+  clearTimeout(wakeT); wakeT = setTimeout(() => showWake(true), 3500);
+  try { const d = await getJSON(SRV + path, 10 * 60e3); srvDown = false; return d; }
+  catch (e) { if (!e.status || e.status >= 500) srvDown = true; throw e; }
+  finally { clearTimeout(wakeT); showWake(false); }
+}
+function showWake(on) { let b = document.getElementById('wake'); if (on && !b) { b = document.createElement('div'); b.id = 'wake'; b.className = 'notice'; b.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:30;box-shadow:0 8px 24px rgba(0,0,0,.12)'; b.textContent = 'Waking up the video server, this can take up to a minute the first time…'; document.body.appendChild(b); } if (!on && b) b.remove(); }
+const useSrv = () => SRV && !srvDown;
+const full = () => useSrv() || useApi();
+const cq = page => page ? 'cont=' + encodeURIComponent(page) : '';
+if (SRV) {
+  const base = { ...API };
+  const tryS = (fn, fb) => async (...a) => { if (useSrv()) { try { return await fn(...a); } catch (e) { if (useSrv() || !fb) throw e; } } return fb ? fb(...a) : Promise.reject(new Error('The video server is not responding right now.')); };
+  Object.assign(API, {
+    trending: tryS(() => srv('/api/popular'), base.trending),
+    search: tryS((q, type, page) => srv('/api/search?' + (page ? cq(page) : `q=${encodeURIComponent(q)}&type=${type}`)), base.search),
+    video: tryS(id => srv('/api/video/' + encodeURIComponent(id)), base.video),
+    channel: tryS(id => srv('/api/channel/' + encodeURIComponent(id)).then(c => ({ ...c, kind: 'channel' })), base.channel),
+    channelVideos: tryS((id, page) => srv(`/api/channel/${encodeURIComponent(id)}/videos?${cq(page)}`)),
+    channelPlaylists: tryS((id, page) => srv(`/api/channel/${encodeURIComponent(id)}/playlists?${cq(page)}`), base.channelPlaylists),
+    playlistPage: tryS((id, page) => srv(`/api/playlist/${encodeURIComponent(id)}?${cq(page)}`)),
+    comments: tryS((id, page, order) => srv(`/api/comments/${encodeURIComponent(id)}?sort=${order === 'time' ? 'new' : 'top'}${page ? '&' + cq(page) : ''}`), base.comments),
+    suggest: tryS(q => srv('/api/suggest?q=' + encodeURIComponent(q)).catch(() => []), base.suggest)
+  });
+}
+function relSecs(t) { const m = /(\d+)\s*(second|minute|hour|day|week|month|year)/.exec(t || ''); if (!m) return 9e9; return +m[1] * { second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 }[m[2]]; }
 function fromApiChannel(c) { const s = c.snippet || {}, st = c.statistics || {}; return { kind: 'channel', id: c.id, title: s.title, thumb: ((s.thumbnails || {}).medium || (s.thumbnails || {}).default || {}).url, subs: st.hiddenSubscriberCount ? null : st.subscriberCount, count: st.videoCount, desc: s.description }; }
 function fromApiPlaylist(p) { const s = p.snippet || {}; return { kind: 'playlist', id: p.id, title: s.title, thumb: ((s.thumbnails || {}).medium || (s.thumbnails || {}).default || {}).url, channelTitle: s.channelTitle, channelId: s.channelId, count: p.contentDetails && p.contentDetails.itemCount, desc: s.description, published: s.publishedAt }; }
 
@@ -251,7 +280,7 @@ const seen = new Map(); // id -> item, so the watch page can show info instantly
 function videoCard(v, opts = {}) {
   seen.set(v.id, v);
   const dur = v.live ? '<span class="dur live">LIVE</span>' : (v.dur ? `<span class="dur">${clock(v.dur)}</span>` : '');
-  const stats = [v.views ? plural(v.views, 'view') : '', v.published ? ago(v.published) : (v.publishedText || '')].filter(Boolean).join(' · ');
+  const stats = [v.viewsText ? v.viewsText.replace(/(\d[\d,]{6,}) views/, (m, n) => fmtNum(n.replace(/,/g, '')) + ' views') : (v.views ? plural(v.views, 'view') : ''), v.published ? ago(v.published) : (v.publishedText || '')].filter(Boolean).join(' · ');
   const ch = v.channelId ? `<a href="#/channel/${esc(v.channelId)}" onclick="event.stopPropagation()">${esc(v.channelTitle)}</a>` : esc(v.channelTitle || '');
   const href = `#/watch?v=${esc(v.id)}${opts.list ? '&list=' + esc(opts.list) : ''}`;
   return `<div class="vc"><a class="thumb" href="${href}"><img loading="lazy" src="${esc(v.thumb || thumbOf(v.id))}" alt="">${dur}</a>
@@ -259,19 +288,19 @@ function videoCard(v, opts = {}) {
     <div class="tx"><a class="vt" href="${href}" title="${esc(v.title)}">${esc(v.title)}</a><div class="vs">${ch}</div><div class="vs">${stats}</div>${opts.desc && v.desc ? `<div class="desc">${esc(v.desc.slice(0, 200))}</div>` : ''}</div></div></div>`;
 }
 function channelCard(c) {
-  return `<a class="chrow" href="#/channel/${esc(c.id)}"><img loading="lazy" src="${esc(c.thumb || '')}" alt=""><div><div class="vt">${esc(c.title)}</div><div class="vs">${c.subs != null ? plural(c.subs, 'subscriber') : ''}${c.count ? ' · ' + plural(c.count, 'video') : ''}</div>${c.desc ? `<div class="vs" style="margin-top:6px">${esc(c.desc.slice(0, 160))}</div>` : ''}</div></a>`;
+  return `<a class="chrow" href="#/channel/${esc(c.id)}"><img loading="lazy" src="${esc(c.thumb || '')}" alt=""><div><div class="vt">${esc(c.title)}</div><div class="vs">${[c.handle || '', c.subsText || (c.subs != null ? plural(c.subs, 'subscriber') : ''), c.count ? plural(c.count, 'video') : ''].filter(Boolean).join(' · ')}</div>${c.desc ? `<div class="vs" style="margin-top:6px">${esc(c.desc.slice(0, 160))}</div>` : ''}</div></a>`;
 }
 function playlistCard(p) {
-  return `<div class="vc"><a class="thumb" href="#/playlist/${esc(p.id)}"><img loading="lazy" src="${esc(p.thumb || '')}" alt=""><span class="pl-badge"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M3 6h13M3 12h13M3 18h9M17 15l5 3-5 3z"/></svg>${p.count != null ? fmtNum(p.count) + ' videos' : 'Playlist'}</span></a>
+  return `<div class="vc"><a class="thumb" href="#/playlist/${esc(p.id)}"><img loading="lazy" src="${esc(p.thumb || '')}" alt=""><span class="pl-badge"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M3 6h13M3 12h13M3 18h9M17 15l5 3-5 3z"/></svg>${p.countText ? esc(p.countText) : (p.count != null ? fmtNum(p.count) + ' videos' : 'Playlist')}</span></a>
     <div class="meta"><div class="tx"><a class="vt" href="#/playlist/${esc(p.id)}">${esc(p.title)}</a><div class="vs">${p.channelId ? `<a href="#/channel/${esc(p.channelId)}">${esc(p.channelTitle || '')}</a>` : esc(p.channelTitle || '')}</div></div></div></div>`;
 }
 const card = (i, o) => i.kind === 'channel' ? channelCard(i) : i.kind === 'playlist' ? playlistCard(i) : videoCard(i, o);
 const skeleton = (n = 12) => `<div class="grid">${Array.from({ length: n }, () => '<div class="vc"><div class="thumb skel"></div><div class="skel" style="height:14px;width:85%"></div><div class="skel" style="height:12px;width:55%"></div></div>').join('')}</div>`;
 function errBox(e, extra = '') {
-  const noKey = !KEY;
-  return `<div class="err"><b>${noKey ? "This part needs the API key" : "Couldn't load this right now"}</b>${noKey ? 'Channels, comments, playlists and video details turn on once a YouTube API key is added to the site.' : esc(e && e.message || '')}${extra}</div>`;
+  const noKey = !full();
+  return `<div class="err"><b>${noKey ? (SRV ? "The video server isn't responding" : "This part needs the video server") : "Couldn't load this right now"}</b>${noKey ? (SRV ? 'Try again in a minute.' : 'Channels, comments, playlists and video details turn on once the video server is connected.') : esc(e && e.message || '')}${extra}</div>`;
 }
-function keyNotice() { return !KEY ? '<div class="notice">Limited mode: search and trending come from a public server. Channels, comments and playlists turn on once the site\'s YouTube API key is added.</div>' : (quotaOut ? '<div class="notice">Today\'s YouTube API limit is used up, so search and trending are using a backup server. Everything resets at midnight Pacific time.</div>' : ''); }
+function keyNotice() { if (SRV && !srvDown) return ''; if (SRV && srvDown) return '<div class="notice">Your video server isn\'t responding right now, so the app is using a backup. Some pages may be limited.</div>'; return !KEY ? '<div class="notice">Limited mode: search and trending come from a public server. Channels, comments and playlists turn on once the site\'s YouTube API key is added.</div>' : (quotaOut ? '<div class="notice">Today\'s YouTube API limit is used up, so search and trending are using a backup server. Everything resets at midnight Pacific time.</div>' : ''); }
 
 /* paged list helper: renders into container, "Load more" button */
 async function pager(el, fetchPage, render, gridClass = 'grid') {
@@ -306,7 +335,7 @@ async function pageHome() {
   main.innerHTML = `${keyNotice()}
     ${s.length ? `<h2 style="margin-top:0">Your subscriptions</h2><div class="subsrow">${s.slice(0, 30).map(c => `<a href="#/channel/${esc(c.id)}"><img src="${esc(c.thumb || '')}" alt=""><span>${esc(c.title)}</span></a>`).join('')}</div>` : ''}
     ${h.length ? `<h2${s.length ? '' : ' style="margin-top:0"'}>Continue watching</h2><div class="rail">${h.map(v => videoCard(v, { noAvatar: true })).join('')}</div>` : ''}
-    <h2${s.length || h.length ? '' : ' style="margin-top:0"'}>Trending</h2><div id="tr"></div>`;
+    <h2${s.length || h.length ? '' : ' style="margin-top:0"'}>${useSrv() ? 'Popular today' : 'Trending'}</h2><div id="tr"></div>`;
   pager($('#tr'), p => API.trending(p), i => card(i));
 }
 async function pageSearch(q, type = 'video') {
@@ -337,30 +366,33 @@ async function pageWatch(id, list) {
   $('#wt').textContent = v.title || '';
   addHistory(v);
   let ch = null;
-  if (useApi() && v.channelId) { try { ch = await API.channel(v.channelId); } catch (e) {} }
+  if (useSrv() && v.channelId) ch = { id: v.channelId, title: v.channelTitle, thumb: v.avatar, subsText: v.subsText };
+  else if (useApi() && v.channelId) { try { ch = await API.channel(v.channelId); } catch (e) {} }
   if (S.vid !== id) return;
-  $('#owner').innerHTML = `${ch && ch.thumb ? `<a href="#/channel/${esc(ch.id)}"><img src="${esc(ch.thumb)}" alt=""></a>` : ''}<div><a class="nm" href="${v.channelId ? '#/channel/' + esc(v.channelId) : '#'}">${esc(v.channelTitle || '')}</a>${ch && ch.subs != null ? `<div class="vs">${plural(ch.subs, 'subscriber')}</div>` : ''}</div>
+  $('#owner').innerHTML = `${ch && ch.thumb ? `<a href="#/channel/${esc(ch.id)}"><img src="${esc(ch.thumb)}" alt=""></a>` : ''}<div><a class="nm" href="${v.channelId ? '#/channel/' + esc(v.channelId) : '#'}">${esc(v.channelTitle || '')}</a>${ch && (ch.subsText || ch.subs != null) ? `<div class="vs">${esc(ch.subsText) || plural(ch.subs, 'subscriber')}</div>` : ''}</div>
     ${v.channelId ? subBtn(ch || { id: v.channelId, title: v.channelTitle, thumb: '' }) : ''}<span class="sp"></span>
     ${v.likes ? `<span class="vs">👍 ${fmtNum(v.likes)}</span>` : ''}
     <button class="sec" id="shareBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v8h16v-8M12 3v13M7 8l5-5 5 5"/></svg>Share</button>
     <a class="sec" href="https://www.youtube.com/watch?v=${esc(id)}" target="_blank" rel="noopener"><button class="sec">Open on YouTube</button></a>`;
   $('#shareBtn').onclick = async () => { const url = location.href; try { if (navigator.share) await navigator.share({ title: v.title, url }); else { await navigator.clipboard.writeText(url); $('#shareBtn').lastChild.textContent = 'Link copied'; } } catch (e) {} };
-  if (v.desc != null || v.views) {
+  if (v.desc != null || v.views || v.viewsText) {
     const box = document.createElement('div'); box.className = 'descbox clamp';
-    box.innerHTML = `<div class="st">${[v.views ? plural(v.views, 'view') : '', v.published ? new Date(v.published).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')}</div><div class="body">${linkify(v.desc || '')}</div>${(v.desc || '').length > 180 ? '<a href="#" class="small" style="font-weight:600;color:var(--ink)">Show more</a>' : ''}`;
+    box.innerHTML = `<div class="st">${[v.viewsText || (v.views ? plural(v.views, 'view') : ''), v.published ? new Date(v.published).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : (v.publishedText || '')].filter(Boolean).join(' · ')}</div><div class="body">${linkify(v.desc || '')}</div>${(v.desc || '').length > 180 ? '<a href="#" class="small" style="font-weight:600;color:var(--ink)">Show more</a>' : ''}`;
     const tg = box.querySelector('a.small'); if (tg) tg.onclick = e => { e.preventDefault(); box.classList.toggle('clamp'); tg.textContent = box.classList.contains('clamp') ? 'Show more' : 'Show less'; };
     $('#desc').append(box);
   }
   // side: more from this channel (or playlist)
   const side = $('#side');
-  if (list && useApi()) { $('#sideT').textContent = 'Playlist'; pager(side, p => API.playlistItems(list, p, 25), x => videoCard(x, { noAvatar: true, list }), 'side'); }
+  if (list && useSrv()) { $('#sideT').textContent = 'Playlist'; pager(side, p => API.playlistPage(list, p), x => videoCard(x, { noAvatar: true, list }), 'side'); }
+  else if (useSrv() && v.related && v.related.length) { $('#sideT').textContent = 'Up next'; v.related.forEach(r => seen.set(r.id, r)); side.innerHTML = v.related.filter(x => x.id !== id).map(x => videoCard(x, { noAvatar: true })).join(''); }
+  else if (list && useApi()) { $('#sideT').textContent = 'Playlist'; pager(side, p => API.playlistItems(list, p, 25), x => videoCard(x, { noAvatar: true, list }), 'side'); }
   else if (ch && ch.uploads) { $('#sideT').textContent = 'More from ' + (ch.title || 'this channel'); pager(side, p => API.playlistItems(ch.uploads, p, 15).then(r => ({ ...r, items: r.items.filter(x => x.id !== id) })), x => videoCard(x, { noAvatar: true }), 'side'); }
   else { $('#sideT').textContent = 'Trending'; pager(side, () => API.trending().then(r => ({ items: r.items.filter(x => x.id !== id).slice(0, 15) })), x => videoCard(x, { noAvatar: true }), 'side'); }
   // comments
-  if (useApi()) {
+  if (full()) {
     const c = $('#cmts');
     c.innerHTML = `<h2>Comments${v.comments ? ' · ' + fmtNum(v.comments) : ''}</h2><div class="chips"><button class="chip on" data-o="relevance">Top</button><button class="chip" data-o="time">Newest</button></div><div id="clist"></div>`;
-    const loadC = o => pager($('#clist'), p => API.comments(id, p, o), x => `<div class="cmt"><img loading="lazy" src="${esc(x.avatar)}" alt=""><div><div class="a">${x.authorChannel ? `<a href="#/channel/${esc(x.authorChannel)}">${esc(x.author)}</a>` : esc(x.author)}<span>${ago(x.published)}</span></div><div class="t">${linkify(x.text)}</div><div class="l">👍 ${fmtNum(x.likes)}${x.replies ? ` · ${plural(x.replies, 'reply')}`.replace('replys', 'replies') : ''}</div></div></div>`, 'list').catch(() => {});
+    const loadC = o => pager($('#clist'), p => API.comments(id, p, o), x => `<div class="cmt"><img loading="lazy" src="${esc(x.avatar)}" alt=""><div><div class="a">${x.authorChannel ? `<a href="#/channel/${esc(x.authorChannel)}">${esc(x.author)}</a>` : esc(x.author)}<span>${x.publishedText ? esc(x.publishedText) : ago(x.published)}</span></div><div class="t">${linkify(x.text)}</div><div class="l">👍 ${x.likesText != null ? esc(x.likesText || '0') : fmtNum(x.likes)}${x.replies ? ` · ${plural(x.replies, 'reply')}`.replace('replys', 'replies') : ''}</div></div></div>`, 'list').catch(() => {});
     c.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { c.querySelectorAll('[data-o]').forEach(x => x.classList.toggle('on', x === b)); loadC(b.dataset.o); });
     loadC('relevance');
   }
@@ -393,38 +425,40 @@ function watchPlayer(hi, hosts, srcFor, id) {
 }
 async function pageChannel(cid, tab = 'videos') {
   main.innerHTML = skeleton(4);
-  if (!useApi()) { main.innerHTML = errBox(null, `<div style="margin-top:12px"><a href="https://www.youtube.com/channel/${esc(cid)}" target="_blank" rel="noopener"><button class="sec">Open channel on YouTube</button></a></div>`); return; }
+  if (!full()) { main.innerHTML = errBox(null, `<div style="margin-top:12px"><a href="https://www.youtube.com/channel/${esc(cid)}" target="_blank" rel="noopener"><button class="sec">Open channel on YouTube</button></a></div>`); return; }
   let c;
   try { c = await API.channel(cid); } catch (e) { main.innerHTML = errBox(e); return; }
   if (S.route !== 'channel') return;
   document.title = c.title + ' · Videos';
-  main.innerHTML = `${c.banner ? `<div class="banner"><img src="${esc(c.banner)}=w1600-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj" alt="" onerror="this.parentNode.remove()"></div>` : ''}
-    <div class="chhead"><img src="${esc(c.thumb || '')}" alt=""><div style="flex:1;min-width:200px"><h1>${esc(c.title)}</h1><div class="vs">${[c.handle ? esc(c.handle) : '', c.subs != null ? plural(c.subs, 'subscriber') : '', c.count ? plural(c.count, 'video') : ''].filter(Boolean).join(' · ')}</div>${c.desc ? `<div class="vs" style="margin-top:6px;max-width:700px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(c.desc)}</div>` : ''}</div>${subBtn(c)}</div>
+  main.innerHTML = `${c.banner ? `<div class="banner"><img src="${esc(c.banner)}${c.banner.includes('=') ? '' : '=w1600-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj'}" alt="" onerror="this.parentNode.remove()"></div>` : ''}
+    <div class="chhead"><img src="${esc(c.thumb || '')}" alt=""><div style="flex:1;min-width:200px"><h1>${esc(c.title)}</h1><div class="vs">${[c.handle ? esc(c.handle) : '', c.subsText ? esc(c.subsText) : (c.subs != null ? plural(c.subs, 'subscriber') : ''), c.videosText ? esc(c.videosText) : (c.count ? plural(c.count, 'video') : '')].filter(Boolean).join(' · ')}</div>${c.desc ? `<div class="vs" style="margin-top:6px;max-width:700px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(c.desc)}</div>` : ''}</div>${subBtn(c)}</div>
     <div class="tabs">${['videos', 'playlists', 'about'].map(t => `<a class="${t === tab ? 'on' : ''}" href="#/channel/${esc(c.id)}?tab=${t}">${t[0].toUpperCase() + t.slice(1)}</a>`).join('')}</div><div id="ctab"></div>`;
   const el = $('#ctab');
-  if (tab === 'videos') pager(el, p => API.playlistItems(c.uploads, p), x => videoCard(x, { noAvatar: true }));
+  if (tab === 'videos') pager(el, p => useSrv() ? API.channelVideos(c.id, p) : API.playlistItems(c.uploads, p), x => videoCard({ channelTitle: c.title, channelId: c.id, ...x }, { noAvatar: true }));
   else if (tab === 'playlists') pager(el, p => API.channelPlaylists(c.id, p), playlistCard);
-  else el.innerHTML = `<div class="descbox" style="margin-top:0"><div class="st">About</div>${linkify(c.desc || 'No description.')}<div class="vs" style="margin-top:12px">${[c.joined ? 'Joined ' + new Date(c.joined).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '', c.views ? plural(c.views, 'view') : '', c.country || ''].filter(Boolean).join(' · ')}</div></div>`;
+  else el.innerHTML = `<div class="descbox" style="margin-top:0"><div class="st">About</div>${linkify(c.desc || 'No description.')}<div class="vs" style="margin-top:12px">${[c.joined ? (/^joined/i.test(c.joined) ? esc(c.joined) : 'Joined ' + new Date(c.joined).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })) : '', c.viewsText ? esc(c.viewsText) : (c.views ? plural(c.views, 'view') : ''), esc(c.country || '')].filter(Boolean).join(' · ')}</div></div>`;
 }
 async function pagePlaylist(id) {
   main.innerHTML = skeleton(4);
-  if (!useApi()) { main.innerHTML = errBox(null); return; }
-  let p; try { p = await API.playlist(id); } catch (e) { main.innerHTML = errBox(e); return; }
+  if (!full()) { main.innerHTML = errBox(null); return; }
+  let p, first = null;
+  try { if (useSrv()) { first = await API.playlistPage(id); p = { ...first.info, count: null }; } else p = await API.playlist(id); } catch (e) { main.innerHTML = errBox(e); return; }
   document.title = p.title + ' · Videos';
-  main.innerHTML = `<div class="chhead"><div style="flex:1"><h1>${esc(p.title)}</h1><div class="vs">${p.channelId ? `<a href="#/channel/${esc(p.channelId)}">${esc(p.channelTitle)}</a> · ` : ''}${p.count != null ? plural(p.count, 'video') : ''}</div>${p.desc ? `<div class="vs" style="margin-top:6px;max-width:700px">${esc(p.desc.slice(0, 300))}</div>` : ''}</div><a id="playAll"><button>▶ Play all</button></a></div><div id="pl"></div>`;
-  pager($('#pl'), q => API.playlistItems(id, q), x => videoCard(x, { noAvatar: true, list: id }), 'list');
+  main.innerHTML = `<div class="chhead"><div style="flex:1"><h1>${esc(p.title)}</h1><div class="vs">${p.channelId ? `<a href="#/channel/${esc(p.channelId)}">${esc(p.channelTitle)}</a> · ` : ''}${p.countText ? esc(p.countText) : (p.count != null ? plural(p.count, 'video') : '')}</div>${p.desc ? `<div class="vs" style="margin-top:6px;max-width:700px">${esc(p.desc.slice(0, 300))}</div>` : ''}</div><a id="playAll"><button>▶ Play all</button></a></div><div id="pl"></div>`;
+  pager($('#pl'), q => first && !q ? Promise.resolve(first) : (useSrv() ? API.playlistPage(id, q) : API.playlistItems(id, q)), x => videoCard(x, { noAvatar: true, list: id }), 'list');
   setTimeout(() => { const first = document.querySelector('#pl .vc a.thumb'); $('#playAll').href = first ? first.getAttribute('href') : '#'; }, 1500);
 }
 async function pageSubs() {
   const s = subs();
   if (!s.length) { main.innerHTML = `<h1>Subscriptions</h1><div class="err"><b>No subscriptions yet</b>Hit Subscribe on any channel and its newest videos show up here. They're saved in this browser only.</div>`; return; }
   main.innerHTML = `<h1>Subscriptions</h1><div class="subsrow" style="margin-bottom:18px">${s.map(c => `<a href="#/channel/${esc(c.id)}"><img src="${esc(c.thumb || '')}" alt=""><span>${esc(c.title)}</span></a>`).join('')}</div><div id="feed"></div>`;
-  if (!useApi()) { $('#feed').innerHTML = errBox(null); return; }
+  if (!full()) { $('#feed').innerHTML = errBox(null); return; }
   const feed = $('#feed'); feed.innerHTML = skeleton(8);
   try {
     const chans = s.slice(0, 25);
-    const lists = await Promise.all(chans.map(c => API.playlistItems('UU' + c.id.slice(2), null, 6).then(r => r.items).catch(() => [])));
-    const items = lists.flat().sort((a, b) => new Date(b.published) - new Date(a.published)).slice(0, 60);
+    const lists = await Promise.all(chans.map(c => (useSrv() ? API.channelVideos(c.id).then(r => r.items.slice(0, 6).map(v => ({ channelTitle: c.title, channelId: c.id, avatar: c.thumb, ...v }))) : API.playlistItems('UU' + c.id.slice(2), null, 6).then(r => r.items)).catch(() => [])));
+    const age = v => v.published ? (Date.now() - new Date(v.published)) / 1000 : relSecs(v.publishedText);
+    const items = lists.flat().sort((a, b) => age(a) - age(b)).slice(0, 60);
     await addAvatars(items);
     feed.innerHTML = `<div class="grid">${items.map(i => videoCard(i)).join('') || '<div class="muted">No recent videos.</div>'}</div>`;
   } catch (e) { feed.innerHTML = errBox(e); }

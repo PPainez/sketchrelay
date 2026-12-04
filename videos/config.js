@@ -1,4 +1,6 @@
-/* Paste a YouTube Data API v3 key here to turn on channels, comments, playlists and video details.
-   Restrict the key in Google Cloud to websites "ppainez.github.io/*" and to the YouTube Data API v3. */
+/* Videos app settings.
+   YT_SERVER: address of your Render videos-server (e.g. https://videos-server.onrender.com). When set, the app uses it for everything.
+   YT_API_KEY: optional backup, a YouTube Data API v3 key restricted to "ppainez.github.io/*". */
+window.YT_SERVER = '';
 window.YT_API_KEY = '';
 window.YT_REGION = 'US';
