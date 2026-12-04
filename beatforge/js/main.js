@@ -272,8 +272,8 @@ function keys() {
     if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); app.redo(); return; }
     if (ctrl && k === 's') { e.preventDefault(); saveProjectFile(); return; }
     const F = { F5: 'playlist', F6: 'rack', F7: 'piano', F8: 'browser', F9: 'mixer' }; if (F[e.key]) { e.preventDefault(); app.showWin(F[e.key]); return; }
-    const w = app.activeWin && getWin(app.activeWin);
-    if (w?.keys && w.isOpen() && w.keys(e)) { e.preventDefault(); return; }
+    if (app.activeWin === 'browser' && !document.body.classList.contains('nobrowser')) { if (app.views.browser.keys(e)) { e.preventDefault(); return; } }
+    else { const w = app.activeWin && getWin(app.activeWin); if (w?.keys && w.isOpen() && w.keys(e)) { e.preventDefault(); return; } }
     if (!ctrl && !e.altKey && KEYMAP[e.code] !== undefined) { e.preventDefault(); if (!e.repeat) liveDown(e.code, app.kbOct * 12 + KEYMAP[e.code], 0.8); }
   });
   addEventListener('keyup', e => { if (KEYMAP[e.code] !== undefined) liveUp(e.code); });

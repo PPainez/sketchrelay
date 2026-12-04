@@ -119,6 +119,17 @@ body.nobrowser #browser { display: none; }
 .br-nm { overflow: hidden; text-overflow: ellipsis; }
 .br-empty { padding: 10px; color: var(--dim); }
 #browser.drop { outline: 2px dashed var(--acc); outline-offset: -4px; }
+#browser.active .br-row.sel { background: #3d5268; box-shadow: inset 3px 0 0 var(--acc2); }
+.br-tree:focus { outline: none; }
+.pv { flex: none; border-top: 1px solid #111; background: #1a1e23; padding: 7px 8px 8px; display: flex; flex-direction: column; gap: 5px; }
+.pv-head { min-width: 0; }
+.pv-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-meta { color: var(--dim); font-size: 10px; line-height: 1.35; }
+.pv-wave { width: 100%; height: 54px; border-radius: 5px; display: block; cursor: pointer; border: 1px solid #0d1013; }
+.pv-ctl { display: flex; align-items: center; gap: 4px; }
+.pv-ctl .tog { padding: 2px 6px; }
+.pv-play { color: var(--ok); }
+.pv-add { margin-left: auto; white-space: nowrap; padding: 3px 6px; }
 
 /* windows */
 .win { position: absolute; display: flex; flex-direction: column; background: var(--panel); border: 1px solid #0d0f11; border-radius: 8px; box-shadow: 0 12px 40px rgba(0,0,0,.55); overflow: hidden; }

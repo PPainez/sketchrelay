@@ -36,6 +36,17 @@ class FX {
   sp(param, v) { if (this.ready && !this.env.offline) param.setTargetAtTime(v, this.ctx.currentTime, 0.012); else param.value = v; }
   setAll(params) { for (const k in params) if (params[k] !== this.p[k]) { this.p[k] = params[k]; this.apply(k); } }
   tempo(b) { this.bpm = b; this.onTempo?.(); }
+  // (Re)start an LFO oscillator feeding `dest`. With `beats`, it is tempo-synced and phase-locked to the beat grid.
+  startLfo(key, wave, beats, freeHz, dest) {
+    const c = this.ctx, old = this['_o' + key], o = c.createOscillator();
+    if (typeof wave === 'string') o.type = wave; else o.setPeriodicWave(wave);
+    o.frequency.value = beats ? (this.bpm / 60) / beats : freeHz;
+    o.connect(dest);
+    const t = Math.max(c.currentTime, beats && this.env.grid ? this.env.grid(beats * 96) : c.currentTime);
+    o.start(t);
+    if (old) { try { old.stop(t); } catch { /* */ } setTimeout(() => { try { old.disconnect(); } catch { /* */ } }, (t - c.currentTime) * 1000 + 300); }
+    this['_o' + key] = o; this.nodes.push(o);
+  }
   apply() {}
   dispose() {
     clearTimeout(this._t);
@@ -317,3 +328,284 @@ export const DEFS = {
 };
 export const FX_DEFS = DEFS;
 export function fxDefaults(type) { const o = {}; for (const d of DEFS[type].params) o[d.k] = d.def; return o; }
+
+/* ======================= more effects ======================= */
+// Build a PeriodicWave from a phase function (0..1 -> value); returns the wave and the function's mean.
+function waveFrom(ctx, fn, H = 96) {
+  const N = 1024, s = new Float32Array(N); let mean = 0;
+  for (let i = 0; i < N; i++) { s[i] = fn(i / N); mean += s[i]; } mean /= N;
+  const re = new Float32Array(H + 1), im = new Float32Array(H + 1);
+  for (let k = 1; k <= H; k++) {
+    let a = 0, b = 0; for (let i = 0; i < N; i++) { const ph = 2 * Math.PI * k * i / N; a += s[i] * Math.cos(ph); b += s[i] * Math.sin(ph); }
+    const x = Math.PI * k / (H + 1), sig = Math.sin(x) / x; re[k] = 2 * a / N * sig; im[k] = 2 * b / N * sig;
+  }
+  return { wave: ctx.createPeriodicWave(re, im, { disableNormalization: true }), mean };
+}
+const syncBeats = (p, k = 'sync') => SYNC[p[k] | 0]?.[1] || 0;
+const LFO_SHAPES = [['Sine', 0], ['Triangle', 1], ['Square', 2], ['Saw', 3]];
+const oscType = i => ['sine', 'triangle', 'square', 'sawtooth'][i | 0] || 'sine';
+
+class Waveshaper extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.dry = n(c.createGain()); this.pre = n(c.createBiquadFilter()); this.pre.type = 'highpass';
+    this.sh = n(c.createWaveShaper()); this.sh.oversample = '4x';
+    this.bias = n(c.createConstantSource()); this.bg = n(c.createGain());
+    this.dc = n(c.createBiquadFilter()); this.dc.type = 'highpass'; this.dc.frequency.value = 12;
+    this.tone = n(c.createBiquadFilter()); this.tone.type = 'lowpass'; this.wet = n(c.createGain()); this.post = n(c.createGain());
+    this.input.connect(this.dry).connect(this.output);
+    this.input.connect(this.pre).connect(this.sh).connect(this.dc).connect(this.tone).connect(this.post).connect(this.wet).connect(this.output);
+    this.bias.connect(this.bg).connect(this.sh); this.bias.start();
+    this.init(DEFS.shaper.params, p); this.curve();
+  }
+  curve() {
+    const k = dbg(this.p.drive), t = this.p.type | 0, sh = this.p.shape, n = 4096, cv = new Float32Array(n);
+    const steps = 2 + Math.round(sh * 30), cl = v => Math.max(-1, Math.min(1, v));
+    for (let i = 0; i < n; i++) {
+      const x = i / (n - 1) * 2 - 1, v = k * x; let y;
+      switch (t) {
+        case 1: y = cl(v); break;
+        case 2: y = Math.sin(v * Math.PI / 2 * (1 + sh * 3)); break;
+        case 3: { let u = ((v * (1 + sh * 3) + 1) % 4 + 4) % 4; y = u < 2 ? u - 1 : 3 - u; break; }
+        case 4: { const z = cl(v), t3 = 4 * z ** 3 - 3 * z, t5 = 16 * z ** 5 - 20 * z ** 3 + 5 * z; y = (1 - sh) * Math.tanh(v) + sh * (0.6 * t3 + 0.4 * t5); break; }
+        case 5: y = Math.abs(Math.tanh(v)) * (0.5 + sh) - (0.5 + sh) * 0.5 + Math.tanh(v) * (1 - sh) * 0.5; break;
+        case 6: y = Math.max(-sh * 0.3, Math.tanh(v)); break;
+        case 7: y = Math.round(Math.tanh(v) * steps) / steps; break;
+        case 8: { const z = cl(v); y = 1.5 * (z - z ** 3 / 3); break; }
+        case 9: y = v >= 0 ? 1 - Math.exp(-v) : -(1 - Math.exp(v * (0.4 + sh))) * 0.8; break;
+        case 10: y = Math.atan(v * (1 + sh * 4)) / Math.atan(k * (1 + sh * 4)); break;
+        case 11: y = Math.sign(v) * (1 - Math.exp(-Math.abs(v) * (1 + sh * 3))) * (1 - 0.3 * sh * Math.cos(v * 6)); break;
+        default: y = Math.tanh(v) / Math.tanh(Math.max(1, k));
+      }
+      cv[i] = y;
+    }
+    this.sh.curve = cv;
+  }
+  apply(k) {
+    const p = this.p;
+    if (k === 'drive' || k === 'type' || k === 'shape') this.curve();
+    else if (k === 'bias') this.sp(this.bg.gain, p.bias * 0.5);
+    else if (k === 'pre') this.sp(this.pre.frequency, p.pre);
+    else if (k === 'tone') this.sp(this.tone.frequency, p.tone);
+    else if (k === 'out') this.sp(this.post.gain, dbg(p.out));
+    else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry);
+  }
+}
+
+class Flanger extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.dry = n(c.createGain()); this.wet = n(c.createGain()); this.d = n(c.createDelay(0.05)); this.fb = n(c.createGain()); this.lg = n(c.createGain());
+    this.lg.connect(this.d.delayTime);
+    this.input.connect(this.dry).connect(this.output); this.input.connect(this.d); this.d.connect(this.wet).connect(this.output); this.d.connect(this.fb).connect(this.d);
+    this.init(DEFS.flanger.params, p); this.onTempo();
+  }
+  onTempo() { this.startLfo('l', 'triangle', syncBeats(this.p), this.p.rate, this.lg); }
+  apply(k) {
+    const p = this.p;
+    if (k === 'rate' || k === 'sync') { if (this.ready) this.onTempo(); }
+    else if (k === 'depth') this.sp(this.lg.gain, p.depth / 1000); else if (k === 'delay') this.sp(this.d.delayTime, p.delay / 1000);
+    else if (k === 'fb') this.sp(this.fb.gain, p.fb); else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry);
+  }
+}
+
+class Tremolo extends FX {
+  constructor(c, env, p) { super(c, env); this.amp = this.n(c.createGain()); this.lg = this.n(c.createGain()); this.lg.connect(this.amp.gain); this.input.connect(this.amp).connect(this.output); this.init(DEFS.tremolo.params, p); this.onTempo(); }
+  onTempo() { this.startLfo('l', oscType(this.p.shape), syncBeats(this.p), this.p.rate, this.lg); }
+  apply(k) {
+    const p = this.p;
+    if (k === 'rate' || k === 'sync' || k === 'shape') { if (this.ready) this.onTempo(); }
+    else if (k === 'depth') { this.sp(this.amp.gain, 1 - p.depth / 2); this.sp(this.lg.gain, p.depth / 2); }
+  }
+}
+
+class AutoPan extends FX {
+  constructor(c, env, p) { super(c, env); this.pan = this.n(c.createStereoPanner()); this.lg = this.n(c.createGain()); this.lg.connect(this.pan.pan); this.input.connect(this.pan).connect(this.output); this.init(DEFS.autopan.params, p); this.onTempo(); }
+  onTempo() { this.startLfo('l', oscType(this.p.shape), syncBeats(this.p), this.p.rate, this.lg); }
+  apply(k) { const p = this.p; if (k === 'rate' || k === 'sync' || k === 'shape') { if (this.ready) this.onTempo(); } else if (k === 'depth') this.sp(this.lg.gain, p.depth); }
+}
+
+class RingMod extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.dry = n(c.createGain()); this.wet = n(c.createGain()); this.rm = n(c.createGain()); this.rm.gain.value = 0; this.osc = n(c.createOscillator());
+    this.osc.connect(this.rm.gain); this.input.connect(this.dry).connect(this.output); this.input.connect(this.rm).connect(this.wet).connect(this.output);
+    this.osc.start(); this.init(DEFS.ringmod.params, p);
+  }
+  apply(k) { const p = this.p; if (k === 'freq') this.sp(this.osc.frequency, p.freq); else if (k === 'shape') this.osc.type = oscType(p.shape); else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry); }
+}
+
+class Comb extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.dry = n(c.createGain()); this.wet = n(c.createGain()); this.d = n(c.createDelay(0.1)); this.fb = n(c.createGain()); this.lp = n(c.createBiquadFilter()); this.lp.type = 'lowpass';
+    this.input.connect(this.dry).connect(this.output); this.input.connect(this.d); this.d.connect(this.wet).connect(this.output); this.d.connect(this.lp).connect(this.fb).connect(this.d);
+    this.init(DEFS.comb.params, p);
+  }
+  apply(k) { const p = this.p; if (k === 'freq') this.sp(this.d.delayTime, 1 / p.freq); else if (k === 'fb') this.sp(this.fb.gain, p.fb); else if (k === 'damp') this.sp(this.lp.frequency, p.damp); else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry); }
+}
+
+const VOWELS = [[800, 1150, 2900], [400, 1600, 2700], [350, 2300, 3000], [450, 800, 2830], [325, 700, 2530]];
+class Formant extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.dry = n(c.createGain()); this.wet = n(c.createGain()); this.lg = n(c.createGain());
+    this.bp = [0, 1, 2].map(i => { const b = n(c.createBiquadFilter()); b.type = 'bandpass'; const g = n(c.createGain()); g.gain.value = [1.4, 0.9, 0.5][i]; this.input.connect(b); b.connect(g).connect(this.wet); this.lg.connect(b.detune); return b; });
+    this.input.connect(this.dry).connect(this.output); this.wet.connect(this.output);
+    this.init(DEFS.formant.params, p); this.onTempo();
+  }
+  onTempo() { this.startLfo('l', 'sine', syncBeats(this.p), this.p.rate, this.lg); }
+  apply(k) {
+    const p = this.p;
+    if (k === 'vowel' || k === 'shift') { const v = Math.max(0, Math.min(3.999, p.vowel)), i = Math.floor(v), f = v - i; this.bp.forEach((b, j) => { this.sp(b.frequency, (VOWELS[i][j] * (1 - f) + VOWELS[i + 1][j] * f) * Math.pow(2, p.shift / 12)); }); }
+    else if (k === 'q') this.bp.forEach(b => this.sp(b.Q, p.q));
+    else if (k === 'rate' || k === 'sync') { if (this.ready) this.onTempo(); }
+    else if (k === 'depth') this.sp(this.lg.gain, p.depth * 1200);
+    else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry);
+  }
+}
+
+class MultiTap extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.dry = n(c.createGain()); this.wet = n(c.createGain()); this.mono = n(c.createGain());
+    Object.assign(this.mono, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+    this.lc = n(c.createBiquadFilter()); this.lc.type = 'highpass'; this.hc = n(c.createBiquadFilter()); this.hc.type = 'lowpass'; this.fb = n(c.createGain());
+    this.input.connect(this.dry).connect(this.output); this.input.connect(this.mono); this.mono.connect(this.lc).connect(this.hc);
+    this.taps = [0, 1, 2].map(() => { const d = n(c.createDelay(5)), g = n(c.createGain()), pn = n(c.createStereoPanner()); this.hc.connect(d); d.connect(g).connect(pn).connect(this.wet); return { d, g, pn }; });
+    this.taps[2].d.connect(this.fb).connect(this.lc); this.wet.connect(this.output);
+    this.init(DEFS.multitap.params, p);
+  }
+  onTempo() { for (let i = 1; i <= 3; i++) this.apply('t' + i); }
+  apply(k) {
+    const p = this.p, m = /^([tlp])([123])$/.exec(k);
+    if (m) { const tp = this.taps[+m[2] - 1]; if (m[1] === 't') this.sp(tp.d.delayTime, Math.min(4.9, (SYNC[p[k] | 0]?.[1] || 0.25) * 60 / this.bpm)); else if (m[1] === 'l') this.sp(tp.g.gain, p[k]); else this.sp(tp.pn.pan, p[k]); }
+    else if (k === 'fb') this.sp(this.fb.gain, p.fb); else if (k === 'lc') this.sp(this.lc.frequency, p.lc); else if (k === 'hc') this.sp(this.hc.frequency, p.hc);
+    else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry);
+  }
+}
+
+const GEQ = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+class GraphicEQ extends FX {
+  constructor(c, env, p) {
+    super(c, env); let prev = this.input;
+    this.b = GEQ.map(f => { const b = this.n(c.createBiquadFilter()); b.type = 'peaking'; b.frequency.value = f; b.Q.value = 1.4; prev.connect(b); prev = b; return b; });
+    this.post = this.n(c.createGain()); prev.connect(this.post).connect(this.output); this.init(DEFS.geq.params, p);
+  }
+  apply(k) { if (k === 'out') this.sp(this.post.gain, dbg(this.p.out)); else { const i = GEQ.indexOf(+k.slice(1)); if (i >= 0) this.sp(this.b[i].gain, this.p[k]); } }
+}
+
+class Multiband extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x), bq = t => { const b = n(c.createBiquadFilter()); b.type = t; b.Q.value = 0.707; return b; };
+    this.f = { l1: bq('lowpass'), l2: bq('lowpass'), m1: bq('highpass'), m2: bq('highpass'), m3: bq('lowpass'), m4: bq('lowpass'), h1: bq('highpass'), h2: bq('highpass') };
+    const band = (...chain) => { const cp = n(c.createDynamicsCompressor()), g = n(c.createGain()); let prev = this.input; for (const x of chain) { prev.connect(x); prev = x; } prev.connect(cp).connect(g).connect(this.output); return { cp, g }; };
+    this.L = band(this.f.l1, this.f.l2); this.M = band(this.f.m1, this.f.m2, this.f.m3, this.f.m4); this.H = band(this.f.h1, this.f.h2);
+    this.init(DEFS.multiband.params, p);
+  }
+  apply(k) {
+    const p = this.p, f = this.f;
+    if (k === 'x1') [f.l1, f.l2, f.m1, f.m2].forEach(b => this.sp(b.frequency, p.x1));
+    else if (k === 'x2') [f.m3, f.m4, f.h1, f.h2].forEach(b => this.sp(b.frequency, p.x2));
+    else if (k === 'ratio' || k === 'att' || k === 'rel') for (const B of [this.L, this.M, this.H]) { this.sp(B.cp.ratio, p.ratio); this.sp(B.cp.attack, p.att); this.sp(B.cp.release, p.rel); }
+    else { const m = /^([tg])([LMH])$/.exec(k); if (m) { const B = this[m[2]]; if (m[1] === 't') this.sp(B.cp.threshold, p[k]); else this.sp(B.g.gain, dbg(p[k])); } }
+  }
+}
+
+class Exciter extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.h1 = n(c.createBiquadFilter()); this.h1.type = 'highpass'; this.h2 = n(c.createBiquadFilter()); this.h2.type = 'highpass';
+    this.sh = n(c.createWaveShaper()); this.amt = n(c.createGain());
+    this.input.connect(this.output); this.input.connect(this.h1).connect(this.sh).connect(this.h2).connect(this.amt).connect(this.output);
+    this.init(DEFS.exciter.params, p);
+  }
+  apply(k) {
+    const p = this.p;
+    if (k === 'freq') { this.sp(this.h1.frequency, p.freq); this.sp(this.h2.frequency, p.freq); }
+    else if (k === 'drive') { const kk = 1 + p.drive * 20, n = 1024, cv = new Float32Array(n); for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; cv[i] = Math.tanh(kk * x); } this.sh.curve = cv; }
+    else if (k === 'amount') this.sp(this.amt.gain, p.amount * 0.6);
+  }
+}
+
+class SubEnhancer extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.shelf = n(c.createBiquadFilter()); this.shelf.type = 'lowshelf'; this.lp = n(c.createBiquadFilter()); this.lp.type = 'lowpass';
+    this.sh = n(c.createWaveShaper()); this.lp2 = n(c.createBiquadFilter()); this.lp2.type = 'lowpass'; this.hg = n(c.createGain()); this.post = n(c.createGain());
+    const cv = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 1023 * 2 - 1; cv[i] = Math.tanh(4 * x); } this.sh.curve = cv;
+    this.input.connect(this.shelf).connect(this.post).connect(this.output); this.input.connect(this.lp).connect(this.sh).connect(this.lp2).connect(this.hg).connect(this.post);
+    this.init(DEFS.subenh.params, p);
+  }
+  apply(k) {
+    const p = this.p;
+    if (k === 'freq') { this.sp(this.shelf.frequency, p.freq); this.sp(this.lp.frequency, p.freq); this.sp(this.lp2.frequency, p.freq * 4); }
+    else if (k === 'boost') this.sp(this.shelf.gain, p.boost); else if (k === 'harm') this.sp(this.hg.gain, p.harm * 0.5); else if (k === 'out') this.sp(this.post.gain, dbg(p.out));
+  }
+}
+
+const PUMP_RATES = [['1/8', 0.5], ['1/4', 1], ['1/2', 2], ['1 bar', 4]];
+class Pump extends FX {
+  constructor(c, env, p) { super(c, env); this.amp = this.n(c.createGain()); this.lg = this.n(c.createGain()); this.lg.connect(this.amp.gain); this.input.connect(this.amp).connect(this.output); this.init(DEFS.pump.params, p); this.build(); }
+  build() {
+    const p = this.p, cur = p.curve, atk = 0.015;
+    // gain = 1 - depth * shape, where shape is 1 at the beat and falls back to 0
+    const sh = ph => ph < atk ? 1 - ph / atk : Math.pow(Math.max(0, 1 - (ph - atk) / Math.max(0.05, p.release)), cur);
+    const w = waveFrom(this.ctx, sh);
+    this.sp(this.amp.gain, 1 - p.depth * w.mean); this.sp(this.lg.gain, -p.depth);
+    this.startLfo('l', w.wave, PUMP_RATES[p.rate | 0]?.[1] || 1, 2, this.lg);
+  }
+  onTempo() { this.build(); }
+  apply() { if (this.ready) { clearTimeout(this._t); this._t = setTimeout(() => this.build(), this.env.offline ? 0 : 60); } }
+}
+
+const GATES = {
+  'Quarter chop': '1111000011110000', 'Eighths': '1100110011001100', 'Sixteenths': '1010101010101010', 'Trance 1': '1011011010110110',
+  'Trance 2': '1101101101011010', 'Offbeat': '0011001100110011', 'Stutter end': '1111111110101011', 'Half bar': '1111111100000000', 'Dotted': '1101101101101100'
+};
+class Stutter extends FX {
+  constructor(c, env, p) { super(c, env); this.amp = this.n(c.createGain()); this.lg = this.n(c.createGain()); this.lg.connect(this.amp.gain); this.input.connect(this.amp).connect(this.output); this.init(DEFS.stutter.params, p); this.build(); }
+  build() {
+    const p = this.p, pat = Object.values(GATES)[p.pattern | 0] || GATES['Quarter chop'], sm = 0.02 + p.smooth * 0.2;
+    const fn = ph => { const x = ph * 16, i = Math.floor(x), f = x - i, on = pat[i] === '1'; if (!on) return 0; const prevOff = pat[(i + 15) % 16] !== '1', nextOff = pat[(i + 1) % 16] !== '1'; let g = 1; if (prevOff && f < sm) g = f / sm; if (nextOff && f > 1 - sm) g = Math.min(g, (1 - f) / sm); return g; };
+    const w = waveFrom(this.ctx, fn, 160);
+    this.sp(this.amp.gain, 1 - p.depth + p.depth * w.mean); this.sp(this.lg.gain, p.depth);
+    this.startLfo('l', w.wave, [2, 4, 8][p.len | 0] || 4, 1, this.lg);
+  }
+  onTempo() { this.build(); }
+  apply() { if (this.ready) { clearTimeout(this._t); this._t = setTimeout(() => this.build(), this.env.offline ? 0 : 60); } }
+}
+
+// Worklet-backed effects: params map 1:1 onto AudioParams.
+class WFX extends FX {
+  constructor(c, env, p, proc, key, pmap) {
+    super(c, env); this.pmap = pmap;
+    this.w = this.n(new AudioWorkletNode(c, proc, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] }));
+    this.input.connect(this.w).connect(this.output); this.init(DEFS[key].params, p);
+  }
+  apply(k) { const a = this.pmap[k] || k, par = this.w?.parameters.get(a); if (par) this.sp(par, this.p[k]); }
+}
+class Gate extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-gate', 'gate', {}); } }
+class Transient extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-trans', 'trans', {}); } }
+class AutoWah extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-wah', 'wah', {}); } }
+
+Object.assign(DEFS, {
+  shaper: { name: 'Waveshaper', cls: Waveshaper, params: [SEL('type', 'Curve', [['Soft tanh', 0], ['Hard clip', 1], ['Sine fold', 2], ['Triangle fold', 3], ['Harmonics', 4], ['Rectify', 5], ['Half-wave', 6], ['Bit steps', 7], ['Cubic', 8], ['Tube asym', 9], ['Arctan', 10], ['Fuzz', 11]], 0),
+    P('drive', 'Drive', 0, 36, 12, 'dB'), P('shape', 'Shape', 0, 1, 0.5, '%'), P('bias', 'Bias', -1, 1, 0, '%'), P('pre', 'Low cut', 20, 1000, 20, 'Hz', 'log'), P('tone', 'Tone', 500, 20000, 12000, 'Hz', 'log'), P('out', 'Output', -24, 6, -6, 'dB'), P('wet', 'Wet', 0, 1, 1, '%'), P('dry', 'Dry', 0, 1, 0, '%')] },
+  flanger: { name: 'Flanger', cls: Flanger, params: [SEL('sync', 'Sync', SYNC_OPTS, 0), P('rate', 'Rate', 0.02, 5, 0.25, 'Hz', 'log'), P('depth', 'Depth', 0, 5, 2, 'ms'), P('delay', 'Delay', 3, 10, 3.5, 'ms'), P('fb', 'Feedback', -0.9, 0.9, 0.5, '%'), P('wet', 'Wet', 0, 1, 0.5, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
+  tremolo: { name: 'Tremolo', cls: Tremolo, params: [SEL('sync', 'Sync', SYNC_OPTS, 5), P('rate', 'Rate', 0.1, 20, 5, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.7, '%'), SEL('shape', 'Shape', LFO_SHAPES, 0)] },
+  autopan: { name: 'Auto Pan', cls: AutoPan, params: [SEL('sync', 'Sync', SYNC_OPTS, 8), P('rate', 'Rate', 0.05, 10, 0.5, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.8, '%'), SEL('shape', 'Shape', LFO_SHAPES, 0)] },
+  ringmod: { name: 'Ring Mod', cls: RingMod, params: [P('freq', 'Frequency', 20, 5000, 440, 'Hz', 'log'), SEL('shape', 'Wave', LFO_SHAPES, 0), P('wet', 'Wet', 0, 1, 0.6, '%'), P('dry', 'Dry', 0, 1, 0.5, '%')] },
+  comb: { name: 'Comb Filter', cls: Comb, params: [P('freq', 'Pitch', 35, 330, 110, 'Hz', 'log'), P('fb', 'Feedback', -0.95, 0.95, 0.7, '%'), P('damp', 'Damping', 500, 20000, 8000, 'Hz', 'log'), P('wet', 'Wet', 0, 1, 0.5, '%'), P('dry', 'Dry', 0, 1, 0.8, '%')] },
+  formant: { name: 'Formant Filter', cls: Formant, params: [P('vowel', 'Vowel A→U', 0, 4, 0, ''), P('shift', 'Shift', -12, 12, 0, 'st'), P('q', 'Focus', 2, 25, 8, '', 'log'), SEL('sync', 'LFO sync', SYNC_OPTS, 0), P('rate', 'LFO rate', 0.05, 10, 0.5, 'Hz', 'log'), P('depth', 'LFO depth', 0, 2, 0, 'oct'), P('wet', 'Wet', 0, 1, 1, '%'), P('dry', 'Dry', 0, 1, 0.2, '%')] },
+  multitap: { name: 'Multi-Tap Delay', cls: MultiTap, params: [SEL('t1', 'Tap 1', SYNC_OPTS.slice(1), 2), P('l1', 'Level 1', 0, 1, 0.6, '%'), P('p1', 'Pan 1', -1, 1, -0.6, 'pan'), SEL('t2', 'Tap 2', SYNC_OPTS.slice(1), 5), P('l2', 'Level 2', 0, 1, 0.45, '%'), P('p2', 'Pan 2', -1, 1, 0.6, 'pan'), SEL('t3', 'Tap 3', SYNC_OPTS.slice(1), 8), P('l3', 'Level 3', 0, 1, 0.35, '%'), P('p3', 'Pan 3', -1, 1, 0, 'pan'), P('fb', 'Feedback', 0, 0.9, 0.3, '%'), P('lc', 'Low cut', 20, 2000, 200, 'Hz', 'log'), P('hc', 'High cut', 500, 20000, 7000, 'Hz', 'log'), P('wet', 'Wet', 0, 1, 0.4, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
+  geq: { name: 'Graphic EQ', cls: GraphicEQ, params: [...GEQ.map(f => P('g' + f, f >= 1000 ? f / 1000 + 'k' : String(f), -15, 15, 0, 'dB')), P('out', 'Output', -18, 12, 0, 'dB')] },
+  multiband: { name: 'Multiband Comp', cls: Multiband, params: [P('x1', 'Low / mid', 60, 1000, 200, 'Hz', 'log'), P('x2', 'Mid / high', 1000, 12000, 3500, 'Hz', 'log'), P('tL', 'Low thr', -60, 0, -20, 'dB'), P('tM', 'Mid thr', -60, 0, -18, 'dB'), P('tH', 'High thr', -60, 0, -16, 'dB'), P('ratio', 'Ratio', 1, 20, 3, ':1', 'log'), P('att', 'Attack', 0.001, 0.2, 0.01, 's', 'log'), P('rel', 'Release', 0.02, 1, 0.15, 's', 'log'), P('gL', 'Low gain', -12, 12, 2, 'dB'), P('gM', 'Mid gain', -12, 12, 1, 'dB'), P('gH', 'High gain', -12, 12, 2, 'dB')] },
+  exciter: { name: 'Exciter', cls: Exciter, params: [P('freq', 'Frequency', 1000, 12000, 4000, 'Hz', 'log'), P('drive', 'Drive', 0, 1, 0.5, '%'), P('amount', 'Amount', 0, 1, 0.4, '%')] },
+  subenh: { name: 'Sub Enhancer', cls: SubEnhancer, params: [P('freq', 'Frequency', 40, 200, 90, 'Hz', 'log'), P('boost', 'Boost', 0, 15, 4, 'dB'), P('harm', 'Harmonics', 0, 1, 0.4, '%'), P('out', 'Output', -18, 6, -2, 'dB')] },
+  pump: { name: 'Sidechain Pump', cls: Pump, params: [SEL('rate', 'Rate', PUMP_RATES.map((r, i) => [r[0], i]), 1), P('depth', 'Depth', 0, 1, 0.8, '%'), P('release', 'Release', 0.1, 1, 0.6, '%'), P('curve', 'Curve', 0.3, 4, 1.6, '', 'log')] },
+  stutter: { name: 'Stutter Gate', cls: Stutter, params: [SEL('pattern', 'Pattern', Object.keys(GATES).map((k, i) => [k, i]), 0), SEL('len', 'Length', [['1/2 bar', 0], ['1 bar', 1], ['2 bars', 2]], 1), P('depth', 'Depth', 0, 1, 1, '%'), P('smooth', 'Smooth', 0, 1, 0.2, '%')] },
+  gate: { name: 'Noise Gate', cls: Gate, params: [P('thr', 'Threshold', -80, 0, -40, 'dB'), P('range', 'Range', -80, 0, -60, 'dB'), P('att', 'Attack', 0.0005, 0.05, 0.002, 's', 'log'), P('hold', 'Hold', 0, 0.5, 0.03, 's'), P('rel', 'Release', 0.01, 1, 0.12, 's', 'log')] },
+  trans: { name: 'Transient Shaper', cls: Transient, params: [P('attack', 'Attack', -1, 1, 0.4, '%'), P('sustain', 'Sustain', -1, 1, 0, '%'), P('out', 'Output', -18, 6, 0, 'dB')] },
+  wah: { name: 'Auto-Wah', cls: AutoWah, params: [P('sens', 'Sensitivity', 0, 1, 0.6, '%'), P('base', 'Base freq', 100, 2000, 350, 'Hz', 'log'), P('range', 'Range', 0, 5, 3, 'oct'), P('q', 'Resonance', 0.5, 15, 5, '', 'log'), P('att', 'Attack', 0.001, 0.1, 0.005, 's', 'log'), P('rel', 'Release', 0.02, 1, 0.15, 's', 'log'), SEL('mode', 'Mode', [['Band-pass', 0], ['Low-pass', 1]], 0), P('mix', 'Mix', 0, 1, 1, '%')] }
+});

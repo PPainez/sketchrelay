@@ -297,3 +297,59 @@ class Crusher extends AudioWorkletProcessor {
 registerProcessor('wavecraft', Wavecraft);
 registerProcessor('zenith', Zenith);
 registerProcessor('bf-crusher', Crusher);
+
+/* ======================= GATE / TRANSIENT / AUTO-WAH ======================= */
+const K = (name, def, min, max) => ({ name, defaultValue: def, minValue: min, maxValue: max, automationRate: 'k-rate' });
+const coef = t => Math.exp(-1 / (Math.max(0.0001, t) * SR));
+const dbl = db => Math.pow(10, db / 20);
+class Gate extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [K('thr', -40, -100, 0), K('range', -60, -100, 0), K('att', 0.002, 0.0001, 1), K('hold', 0.03, 0, 2), K('rel', 0.12, 0.001, 3)]; }
+  constructor() { super(); this.env = 0; this.g = 0; this.hc = 0; }
+  process(ins, outs, P) {
+    const inp = ins[0], out = outs[0]; if (!inp || !inp.length) { for (const c of out) c.fill(0); return true; }
+    const thr = dbl(P.thr[0]), rng = dbl(P.range[0]), ac = coef(P.att[0]), rc = coef(P.rel[0]), hold = P.hold[0] * SR, ec = coef(0.01), n = out[0].length;
+    for (let i = 0; i < n; i++) {
+      let lv = 0; for (let c = 0; c < inp.length; c++) lv = Math.max(lv, Math.abs(inp[c][i]));
+      this.env = lv > this.env ? lv : this.env * ec;
+      let target; if (this.env > thr) { this.hc = hold; target = 1; } else if (this.hc > 0) { this.hc--; target = 1; } else target = rng;
+      this.g = target + (this.g - target) * (target > this.g ? ac : rc);
+      for (let c = 0; c < out.length; c++) out[c][i] = (inp[c] || inp[0])[i] * this.g;
+    }
+    return true;
+  }
+}
+class Trans extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [K('attack', 0.4, -1, 1), K('sustain', 0, -1, 1), K('out', 0, -30, 12)]; }
+  constructor() { super(); this.f1 = 0; this.s1 = 0; this.f2 = 0; this.s2 = 0; this.c = [coef(0.0005), coef(0.02), coef(0.02), coef(0.02), coef(0.001), coef(0.03), coef(0.001), coef(0.4)]; }
+  process(ins, outs, P) {
+    const inp = ins[0], out = outs[0]; if (!inp || !inp.length) { for (const c of out) c.fill(0); return true; }
+    const A = P.attack[0] * 2, S = P.sustain[0] * 2, og = dbl(P.out[0]), C = this.c, n = out[0].length;
+    const fol = (e, x, a, r) => x > e ? x + (e - x) * a : x + (e - x) * r;
+    for (let i = 0; i < n; i++) {
+      let lv = 0; for (let c = 0; c < inp.length; c++) lv = Math.max(lv, Math.abs(inp[c][i]));
+      this.f1 = fol(this.f1, lv, C[0], C[1]); this.s1 = fol(this.s1, lv, C[2], C[3]); this.f2 = fol(this.f2, lv, C[4], C[5]); this.s2 = fol(this.s2, lv, C[6], C[7]);
+      const ra = (this.f1 + 1e-5) / (this.s1 + 1e-5), rs = (this.s2 + 1e-5) / (this.f2 + 1e-5);
+      const g = Math.min(8, Math.max(0.05, Math.pow(ra, A) * Math.pow(rs, S))) * og;
+      for (let c = 0; c < out.length; c++) out[c][i] = (inp[c] || inp[0])[i] * g;
+    }
+    return true;
+  }
+}
+class Wah extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [K('sens', 0.6, 0, 1), K('base', 350, 20, 5000), K('range', 3, 0, 6), K('q', 5, 0.3, 30), K('att', 0.005, 0.0005, 1), K('rel', 0.15, 0.005, 3), K('mode', 0, 0, 1), K('mix', 1, 0, 1)]; }
+  constructor() { super(); this.env = 0; this.s = new Float64Array(4); this.o = { a1: 0, a2: 0, a3: 0, k: 2 }; }
+  process(ins, outs, P) {
+    const inp = ins[0], out = outs[0]; if (!inp || !inp.length) { for (const c of out) c.fill(0); return true; }
+    const ac = coef(P.att[0]), rc = coef(P.rel[0]), sens = P.sens[0] * 6, base = P.base[0], rg = P.range[0], res = Math.min(0.99, 1 - 1 / (P.q[0] + 1)), mode = P.mode[0] > 0.5 ? 0 : 3, mix = P.mix[0], n = out[0].length;
+    for (let i0 = 0; i0 < n; i0 += 16) {
+      const i1 = Math.min(n, i0 + 16);
+      for (let i = i0; i < i1; i++) { let lv = 0; for (let c = 0; c < inp.length; c++) lv = Math.max(lv, Math.abs(inp[c][i])); this.env = lv > this.env ? lv + (this.env - lv) * ac : lv + (this.env - lv) * rc; }
+      svfSet(this.o, base * Math.pow(2, Math.min(1, this.env * sens) * rg), res);
+      for (let c = 0; c < out.length; c++) { const x = inp[c] || inp[0], y = out[c]; for (let i = i0; i < i1; i++) { const w = svf(this.o, this.s, c * 2, x[i], mode) * (mode === 3 ? 2 : 1); y[i] = x[i] * (1 - mix) + w * mix; } }
+    }
+    return true;
+  }
+}
+registerProcessor('bf-gate', Gate);
+registerProcessor('bf-trans', Trans);
+registerProcessor('bf-wah', Wah);

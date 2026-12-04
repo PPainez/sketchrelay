@@ -93,6 +93,7 @@ export class Graph {
     this.ctx = ctx; this.offline = !!opts.offline; this.samples = samples; this.chokes = new Map(); this.soloFeeds = new Set();
     this.env = {
       samples, offline: this.offline, bpm: project.bpm, pre: opts.pre || null,
+      grid: pt => (this.gridFn ? this.gridFn(pt) : ctx.currentTime),
       choke: (grp, t, except) => { const s = this.chokes.get(grp); if (s) for (const v of s) if (v !== except) v.kill(t); },
       regChoke: (grp, v) => { let s = this.chokes.get(grp); if (!s) this.chokes.set(grp, s = new Set()); s.add(v); return () => s.delete(v); }
     };
@@ -130,6 +131,8 @@ export class Graph {
     }
     for (const [id, c] of this.chans) if (!ids.has(id)) { c.dispose(); this.chans.delete(id); }
   }
+  // Re-lock tempo-synced effect LFOs to the beat grid (called when playback starts).
+  resync() { for (const st of this.strips) for (const sl of st.slots) sl?.fx.onTempo?.(); }
   masterPeak() {
     if (!this.oL) return [0, 0]; const buf = this._b || (this._b = new Float32Array(512)); const r = [];
     for (const a of [this.oL, this.oR]) { a.getFloatTimeDomainData(buf); let m = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > m) m = v; } r.push(m); }
@@ -144,7 +147,11 @@ export class Engine {
     this.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
     await loadWorklet(this.ctx);
   }
-  build() { this.graph = new Graph(this.ctx, this.app.p, this.app.samples); }
+  build() {
+    this.graph = new Graph(this.ctx, this.app.p, this.app.samples);
+    this.graph.gridFn = pt => { if (!this.playing) return this.ctx.currentTime; const now = this.ctx.currentTime + 0.03, abs = this.anchorTick + (now - this.anchorTime) / this.spt(); return this.timeOf(Math.ceil(abs / pt) * pt); };
+    this.pvg = this.ctx.createGain(); this.pvg.gain.value = 0.8; this.pvg.connect(this.graph.preview);
+  }
   spt(bpm) { return 60 / ((bpm ?? this.app.p.bpm) * PPQ); }
   loopLen() { const p = this.app.p; return p.mode === 'song' ? songLen(p) : patLen(getPat(p, p.cur)); }
   play() {
@@ -153,7 +160,7 @@ export class Engine {
     const p = this.app.p; this.playing = true;
     const start = p.mode === 'song' ? Math.min(p.songPos || 0, songLen(p) - 1) : 0;
     this.anchorTick = start; this.anchorTime = this.ctx.currentTime + 0.05; this.schedTick = start; this.first = true;
-    this.timer = setInterval(() => this.tick(), 25); this.tick();
+    this.timer = setInterval(() => this.tick(), 25); this.tick(); this.graph.resync();
     this.app.emit('transport');
   }
   stop() {
@@ -208,13 +215,31 @@ export class Engine {
   }
   liveOff(chId, id) { const c = this.graph.chans.get(chId); if (c && id != null) c.inst.noteOff(id, this.ctx.currentTime + 0.005); }
   previewNote(chId, key, vel = 0.8, dur = 0.25) { const c = this.graph.chans.get(chId); if (!c) return; if (this.ctx.state !== 'running') this.ctx.resume(); c.inst.noteOn(this.ctx.currentTime + 0.005, key + (c.ch.pitch || 0), vel, dur); }
-  previewSample(id) {
+  // Browser preview: plays a sample from `frac` (0..1) and exposes progress via this.pvInfo.
+  previewSample(id, frac = 0, loop = false) {
     this.stopPreview(); const s = this.app.samples.get(id); if (!s?.buffer) return;
     if (this.ctx.state !== 'running') this.ctx.resume();
-    const src = this.ctx.createBufferSource(); src.buffer = s.buffer; const g = this.ctx.createGain(); g.gain.value = 0.8;
-    src.connect(g).connect(this.graph.preview); src.start(); this.prev = src;
+    const src = this.ctx.createBufferSource(); src.buffer = s.buffer; src.loop = loop; src.connect(this.pvg);
+    const off = Math.max(0, Math.min(s.buffer.duration - 0.01, frac * s.buffer.duration)), t0 = this.ctx.currentTime + 0.01;
+    src.start(t0, off); this.prev = src;
+    const info = this.pvInfo = { id, t0, off, dur: s.buffer.duration, loop };
+    src.onended = () => { if (this.pvInfo === info) this.pvInfo = null; };
   }
-  stopPreview() { try { this.prev?.stop(); } catch { /* */ } this.prev = null; }
+  // Audition an instrument preset without adding a channel.
+  previewInstrument(type, params, notes, len = 1.2) {
+    this.stopPreview(); if (this.ctx.state !== 'running') this.ctx.resume();
+    const inst = createInstrument(this.ctx, { id: '__pv', type, params }, this.graph.env); inst.output.connect(this.pvg);
+    const t = this.ctx.currentTime + 0.03, arp = notes.length > 1 && notes.arp;
+    notes.forEach((k, i) => inst.noteOn(t + (arp ? i * 0.14 : 0), k, 0.8, arp ? 0.13 : len));
+    const total = (arp ? notes.length * 0.14 : len) + 1.5;
+    this.pvInst = inst; this.pvInfo = { inst: true, t0: t, dur: total };
+    inst._kill = setTimeout(() => { if (this.pvInst === inst) { this.pvInst = null; this.pvInfo = null; } inst.dispose(); }, (total + 1.5) * 1000);
+  }
+  stopPreview() {
+    try { this.prev?.stop(); } catch { /* */ } this.prev = null;
+    if (this.pvInst) { const i = this.pvInst; this.pvInst = null; i.panic?.(); clearTimeout(i._kill); setTimeout(() => i.dispose(), 300); }
+    this.pvInfo = null;
+  }
 }
 
 // Render the song (or the current pattern, looped) faster than realtime.
