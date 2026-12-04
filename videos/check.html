@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Player check · Videos</title>
+<style>
+body{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f4f6;color:#18181b;margin:0;padding:20px;line-height:1.45}
+.card{max-width:720px;margin:0 auto;background:#fff;border:1px solid #e4e4e7;border-radius:16px;padding:20px}
+h1{font-size:20px;margin:0 0 4px}
+.row{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid #f0f0f2}
+.ic{width:22px;flex:none;font-weight:700}
+.ok{color:#16a34a}.bad{color:#dc2626}.wait{color:#a1a1aa}
+.frames{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.frames div{font-size:12px;color:#71717a}
+iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:8px;background:#000}
+code{background:#f4f4f5;padding:2px 6px;border-radius:6px;font-size:13px}
+.sum{margin-top:16px;background:#f4f4f5;border-radius:10px;padding:12px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Video player check</h1>
+  <p style="color:#71717a;margin:0 0 10px">Wait about 10 seconds, then tell Claude the result code at the bottom.</p>
+  <div id="rows"></div>
+  <div class="frames">
+    <div>Player A (privacy mode)<iframe id="fa" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+    <div>Player B (regular)<iframe id="fb" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+  </div>
+  <div class="sum" id="sum">Running checks…</div>
+</div>
+<script>
+const R = {};
+const rows = document.getElementById('rows');
+const tests = [
+  ['img', 'YouTube thumbnails load'],
+  ['api', 'YouTube player script loads'],
+  ['a', 'Player A starts (youtube-nocookie.com)'],
+  ['b', 'Player B starts (youtube.com)']
+];
+tests.forEach(([k, l]) => rows.insertAdjacentHTML('beforeend', `<div class="row"><span class="ic wait" id="i-${k}">…</span><span>${l}</span></div>`));
+function set(k, ok) { R[k] = ok; const e = document.getElementById('i-' + k); e.textContent = ok ? '✓' : '✗'; e.className = 'ic ' + (ok ? 'ok' : 'bad'); }
+const img = new Image(); img.onload = () => set('img', true); img.onerror = () => set('img', false); img.src = 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg?' + Date.now();
+const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onload = () => set('api', true); s.onerror = () => set('api', false); document.head.appendChild(s);
+window.onYouTubeIframeAPIReady = () => {};
+const id = 'jNQXAC9IVRw';
+const src = h => `${h}/embed/${id}?enablejsapi=1&playsinline=1&mute=1&autoplay=1&origin=${encodeURIComponent(location.origin)}`;
+const fa = document.getElementById('fa'), fb = document.getElementById('fb');
+addEventListener('message', e => {
+  let d = e.data; try { if (typeof d === 'string') d = JSON.parse(d); } catch (x) { return; }
+  if (!d || !d.event) return;
+  if (e.origin === 'https://www.youtube-nocookie.com' && R.a === undefined) set('a', true);
+  if (e.origin === 'https://www.youtube.com' && R.b === undefined) set('b', true);
+});
+const ping = f => { try { f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*'); } catch (e) {} };
+fa.src = src('https://www.youtube-nocookie.com'); fb.src = src('https://www.youtube.com');
+const iv = setInterval(() => { ping(fa); ping(fb); }, 700);
+setTimeout(() => {
+  clearInterval(iv);
+  tests.forEach(([k]) => { if (R[k] === undefined) set(k, false); });
+  const code = tests.map(([k]) => R[k] ? '1' : '0').join('');
+  const ua = navigator.userAgent;
+  const dev = /CrOS/.test(ua) ? 'Chromebook' : /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Other';
+  const br = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /CriOS|Chrome\//.test(ua) ? (navigator.brave ? 'Brave' : 'Chrome') : /FxiOS|Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Other';
+  document.getElementById('sum').innerHTML = `Result code: <code>${code}-${dev}-${br}</code><br><span style="color:#71717a">Also say whether either small player above shows a video.</span>`;
+}, 10000);
+</script>
+</body>
+</html>
