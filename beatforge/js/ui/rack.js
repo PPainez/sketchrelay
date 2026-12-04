@@ -1,5 +1,5 @@
 // rack.js — Channel rack: per-channel mute/pan/vol/mixer-route, step sequencer, mini piano-roll preview.
-import { h, knob, numbox, select, popup, fitCanvas, setDrag, dragData, hasFiles, askText, toast } from '../util.js';
+import { h, knob, numbox, select, popup, fitCanvas, setDrag, dragData, hasFiles, askText, toast, toggle, hint } from '../util.js';
 import { win } from './windows.js';
 import { STEP, COLORS, patLen } from '../state.js';
 import { INST_NAMES } from '../instruments.js';
@@ -15,7 +15,9 @@ export function initRack(app) {
     { label: 'Zenith — tone-library synth', fn: () => app.addChannel('zenith') },
     { label: 'Sampler — empty', fn: () => app.addChannel('sampler') }
   ]);
-  W.tools.append(h('span', { class: 'wlbl' }, 'Swing'), swing, stepsSel, addBtn);
+  let graphOn = false;
+  const graphT = toggle('Graph', false, v => { graphOn = v; render(); }, 'Step graph editor: velocity of each step for the selected channel');
+  W.tools.append(h('span', { class: 'wlbl' }, 'Swing'), swing, stepsSel, graphT, addBtn);
   const list = h('div', { class: 'rack-list' });
   const drop = h('div', { class: 'rack-drop' }, 'Drop samples, a kit folder, or an instrument here to add channels');
   W.body.append(list, drop);
@@ -24,7 +26,9 @@ export function initRack(app) {
   function render() {
     const pat = app.pat(); stepsSel.value = String(pat.steps); swing.set(app.p.swing);
     W.setTitle('Channel rack — ' + pat.name);
-    minis.length = 0; list.replaceChildren(...app.p.channels.map(ch => row(ch, pat)));
+    minis.length = 0; const els = [];
+    for (const ch of app.p.channels) { const r = row(ch, pat); els.push(r); if (graphOn && ch.id === app.p.sel) { const g = graph(ch, pat, r); if (g) els.push(g); } }
+    list.replaceChildren(...els);
   }
 
   function row(ch, pat) {
@@ -35,8 +39,8 @@ export function initRack(app) {
       e.preventDefault(); const soloed = !ch.mute && app.p.channels.every(c => c === ch || c.mute);
       for (const c of app.p.channels) c.mute = soloed ? false : c !== ch; app.commit('chan');
     };
-    const pan = knob({ hl: ch.name + ' pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 20, onInput: v => { ch.pan = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
-    const vol = knob({ hl: ch.name + ' volume', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 20, onInput: v => { ch.vol = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
+    const pan = knob({ hl: ch.name + ' pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 20, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'pan' }, e), onInput: v => { ch.pan = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
+    const vol = knob({ hl: ch.name + ' volume', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 20, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'vol' }, e), onInput: v => { ch.vol = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
     const mix = numbox({ value: ch.mixer, min: 0, max: app.p.mixer.length - 1, title: 'Mixer track', fmt: v => v === 0 ? 'M' : String(v), cls: 'mixnum', onCommit: v => { ch.mixer = v; app.commit('chan'); } });
     const name = h('button', { class: 'cname', style: { '--c': ch.color }, title: (INST_NAMES[ch.type] || ch.type) + ' — click to open, right-click for options' }, ch.name);
     name.onclick = () => { app.p.sel = ch.id; app.touch('sel'); app.openChannel(ch.id); };
@@ -85,6 +89,29 @@ export function initRack(app) {
     st.addEventListener('pointerup', end); st.addEventListener('pointercancel', end);
     st.addEventListener('contextmenu', e => e.preventDefault());
     return st;
+  }
+
+  // Per-step velocity editor shown under the selected channel.
+  function graph(ch, pat, rowEl) {
+    const arr = pat.notes[ch.id] || [];
+    const g = h('div', { class: 'sgraph' }), cells = h('div', { class: 'steps sg-cells' });
+    for (let i = 0; i < pat.steps; i++) {
+      const n = arr.find(x => x.t === i * STEP);
+      cells.append(h('div', { class: 'sgc' + (Math.floor(i / 4) % 2 ? ' alt' : '') + (n ? ' on' : ''), dataset: { i } }, h('i', { style: { height: (n ? n.v * 100 : 0) + '%' } })));
+    }
+    g.append(h('span', { class: 'sg-l' }, 'Velocity'), cells);
+    requestAnimationFrame(() => { const st = rowEl.querySelector('.steps'); if (st) cells.style.marginLeft = (st.offsetLeft - cells.offsetLeft + parseFloat(getComputedStyle(cells).marginLeft || 0)) + 'px'; });
+    let on = false;
+    const set = e => {
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.sgc'); if (!el || el.parentNode !== cells) return;
+      const n = arr.find(x => x.t === +el.dataset.i * STEP); if (!n) return;
+      const r = el.getBoundingClientRect(); n.v = Math.max(0.02, Math.min(1, 1 - (e.clientY - r.top) / r.height));
+      el.firstChild.style.height = n.v * 100 + '%'; hint('Velocity ' + Math.round(n.v * 100) + '%'); app.emit('change', 'notes-live');
+    };
+    cells.addEventListener('pointerdown', e => { e.preventDefault(); cells.setPointerCapture(e.pointerId); on = true; set(e); });
+    cells.addEventListener('pointermove', e => on && set(e));
+    cells.addEventListener('pointerup', () => { if (on) { on = false; app.commit('notes'); } });
+    return g;
   }
 
   function mini(ch, pat) {

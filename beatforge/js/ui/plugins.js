@@ -1,9 +1,10 @@
 // plugins.js — instrument editors (Sampler, Audio clip, Wavecraft, Zenith) and effect editors.
 import { h, knob, numbox, select, toggle, fitCanvas, drawWave, dragData, hasFiles, noteName, askText, toast, hint } from '../util.js';
 import { win, getWin } from './windows.js';
-import { FX_DEFS, SYNC } from '../fx.js';
+import { FX_DEFS, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve } from '../fx.js';
 import { WC_PRESETS, ZEN_TONES, ZEN_WAVES, zenParams, INST_NAMES } from '../instruments.js';
 import { WT_NAMES, WT_F, buildTable } from '../wt.js';
+import { SLICINGS } from '../slicer.js';
 
 const LFO_SYNC = [...SYNC.map((s, i) => [s[0], i]), ['2 bars', 12], ['4 bars', 13]];
 const TIME = (k, l, max = 10) => [k, l, 0.0005, max, 's', 'log'];
@@ -32,8 +33,8 @@ export function initPlugins(app) {
     nameIn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') nameIn.blur(); });
     nameIn.addEventListener('change', () => { ch.name = nameIn.value || ch.name; app.commit('chan'); });
     return h('div', { class: 'ch-head' }, h('span', { class: 'ch-dot', style: { background: ch.color } }), nameIn, h('span', { class: 'ch-type' }, INST_NAMES[ch.type]),
-      knob({ label: 'Vol', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 26, onInput: v => { ch.vol = v; touch(); }, onCommit: commit }),
-      knob({ label: 'Pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 26, onInput: v => { ch.pan = v; touch(); }, onCommit: commit }),
+      knob({ label: 'Vol', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 26, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'vol' }, e), onInput: v => { ch.vol = v; touch(); }, onCommit: commit }),
+      knob({ label: 'Pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 26, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'pan' }, e), onInput: v => { ch.pan = v; touch(); }, onCommit: commit }),
       knob({ label: 'Pitch', min: -24, max: 24, def: 0, step: 1, value: ch.pitch, unit: 'st', size: 26, onInput: v => { ch.pitch = v; touch(); }, onCommit: commit }),
       h('div', { class: 'kctl' }, numbox({ value: ch.mixer, min: 0, max: app.p.mixer.length - 1, title: 'Mixer track', fmt: v => v === 0 ? 'Master' : 'Insert ' + v, onCommit: v => { ch.mixer = v; commit(); } }), h('div', { class: 'kl' }, 'Mixer')),
       h('button', { class: 'btn sm', onclick: () => app.openPiano(ch.id) }, 'Piano roll'));
@@ -43,14 +44,14 @@ export function initPlugins(app) {
   function openChannel(id) {
     const ch = app.chan(id); if (!ch) return;
     const wid = 'ch:' + id; let W = getWin(wid);
-    const size = { wavecraft: [900, 560], zenith: [900, 560], sampler: [640, 400], audioclip: [560, 300] }[ch.type] || [600, 400];
+    const size = { wavecraft: [900, 560], zenith: [900, 560], sampler: [640, 400], audioclip: [560, 300], slicer: [920, 520] }[ch.type] || [600, 400];
     if (!W) {
       W = win(wid, ch.name, { temp: true, def: { x: 120 + Math.random() * 60, y: 40 + Math.random() * 40, w: size[0], h: size[1] }, minW: 420, minH: 240 });
       W.body.classList.add('plug');
       W.render = () => {
         const c = app.chan(id); if (!c) { W.close(); return; }
         W.setTitle(c.name + ' — ' + INST_NAMES[c.type]);
-        const body = c.type === 'wavecraft' ? wavecraft(c, W) : c.type === 'zenith' ? zenith(c, W) : sampler(c, W);
+        const body = c.type === 'wavecraft' ? wavecraft(c, W) : c.type === 'zenith' ? zenith(c, W) : c.type === 'slicer' ? slicer(c, W) : sampler(c, W);
         W.body.replaceChildren(chanHeader(c), body);
       };
       const off = app.on('change', w => { if (!W.isOpen()) { off?.(); return; } if (['all', 'undo', 'preset', 'sample'].includes(w)) W.render(); });
@@ -157,7 +158,7 @@ export function initPlugins(app) {
       tabs.replaceChildren(...[0, 1, 2, 3].map(j => { const b = h('button', { class: 'zen-tab' + (j === i ? ' on' : '') + (p['P' + j + '_on'] ? ' lit' : '') }, 'PARTIAL ' + (j + 1)); b.onclick = () => { W.zpart = j; renderPart(); }; return b; }));
       const S = (k, ...rest) => ctl([K(k), ...rest], p, touch, commit, 30);
       page.replaceChildren(
-        sect('OSC', S('on', 'On', 'tog'), S('wave', 'Wave', 'sel', ZEN_WAVES.map((n, j) => [n, j])), S('oct', 'Oct', -3, 3, '', 'lin', 1), S('semi', 'Semi', -24, 24, 'st', 'lin', 1), S('fine', 'Fine', -100, 100, 'ct', 'lin', 1), S('lvl', 'Level', 0, 1, '%'), S('pan', 'Pan', -1, 1, 'pan'), S('pw', 'PW', 0.05, 0.95, '%'), S('ssd', 'SSaw det', 0, 1, '%'), S('fmr', 'FM ratio', 0.25, 16, 'x', 'log'), S('fmi', 'FM depth', 0, 12, ''), S('fmd', 'FM decay', 0.01, 8, 's', 'log')),
+        sect('OSC', S('on', 'On', 'tog'), S('wave', 'Wave', 'sel', ZEN_WAVES.map((n, j) => [n, j])), S('oct', 'Oct', -3, 3, '', 'lin', 1), S('semi', 'Semi', -24, 24, 'st', 'lin', 1), S('fine', 'Fine', -100, 100, 'ct', 'lin', 1), S('lvl', 'Level', 0, 1, '%'), S('pan', 'Pan', -1, 1, 'pan'), S('pw', 'PW', 0.05, 0.95, '%'), S('ssd', 'SSaw det', 0, 1, '%'), S('fmr', 'FM ratio', 0.25, 16, 'x', 'log'), S('fmi', 'FM depth', 0, 12, ''), S('fmd', 'FM decay', 0.01, 8, 's', 'log'), S('pe', 'Pitch env', -36, 36, 'st'), S('pd', 'P. decay', 0.002, 1, 's', 'log')),
         sect('FILTER', S('ft', 'Type', 'sel', [['LP 12', 0], ['LP 24', 1], ['HP', 2], ['BP', 3]]), S('fc', 'Cutoff', 20, 20000, 'Hz', 'log'), S('fq', 'Reso', 0, 1, '%'), S('fk', 'Key trk', 0, 1, '%'), S('fe', 'Env amt', -60, 60, 'st'), S('fa', 'F Attack', 0.0005, 10, 's', 'log'), S('fd', 'F Decay', 0.0005, 10, 's', 'log'), S('fs', 'F Sustain', 0, 1, '%'), S('fr', 'F Release', 0.0005, 10, 's', 'log')),
         sect('AMP', S('aa', 'Attack', 0.0005, 10, 's', 'log'), S('ad', 'Decay', 0.0005, 10, 's', 'log'), S('as', 'Sustain', 0, 1, '%'), S('ar', 'Release', 0.0005, 10, 's', 'log'), S('vs', 'Vel sens', 0, 1, '%')));
     };
@@ -173,10 +174,12 @@ export function initPlugins(app) {
     const st = app.p.mixer[stripIdx], f = st?.fx[slot]; if (!f) return;
     const def = FX_DEFS[f.type], wid = 'fx:' + stripIdx + ':' + slot;
     getWin(wid)?.close();
-    const W = win(wid, def.name + ' — ' + (stripIdx === 0 ? 'Master' : 'Insert ' + stripIdx) + ' slot ' + (slot + 1), { temp: true, def: { x: 200 + slot * 20, y: 80 + slot * 16, w: f.type === 'eq' ? 620 : 460, h: f.type === 'eq' ? 420 : 300 }, minW: 320, minH: 200 });
+    const big = { eq: [620, 420], shaper: [400, 520] }[f.type] || [460, 300];
+    const W = win(wid, def.name + ' — ' + (stripIdx === 0 ? 'Master' : 'Insert ' + stripIdx) + ' slot ' + (slot + 1), { temp: true, def: { x: 200 + slot * 20, y: 50 + slot * 16, w: big[0], h: big[1] }, minW: 320, minH: 200 });
     W.body.classList.add('plug');
     const p = f.params || (f.params = {}); const touch = () => { app.touch('param'); extra.redraw?.(); }, commit = () => app.commit('mixer');
     let extra = h('div');
+    if (f.type === 'shaper') { W.body.append(shaperEditor(f, W)); W.open(); return; }
     if (f.type === 'eq') {
       const cv = h('canvas', { class: 'eq-cv' }); extra = cv;
       cv.redraw = () => setTimeout(() => {
@@ -208,6 +211,156 @@ export function initPlugins(app) {
     W.body.append(h('div', { class: 'plug-body fxw' }, h('div', { class: 'plug-bar' }, h('b', { class: 'brand' }, def.name.toUpperCase()), onB,
       knob({ label: 'Slot mix', min: 0, max: 1, def: 1, value: f.mix ?? 1, unit: '%', size: 26, onInput: v => { f.mix = v; app.touch('param'); }, onCommit: commit })), extra, h('div', { class: 'fx-knobs' }, ...controls)));
     W.open(); extra.redraw?.();
+  }
+
+
+
+  /* ---------------- Loop Slicer ---------------- */
+  function slicer(ch, W) {
+    const p = ch.params, smp = () => app.samples.get(ch.sampleId);
+    W.autoPat ??= true;
+    const commit = () => app.commit('chan');
+    const changed = (structural) => { if (structural) { app.slicerReslice(ch); if (W.autoPat && p.analyzed) app.slicerPattern(ch, true); } app.touch('param'); draw(); info(); };
+    const fileIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: async () => { const f = fileIn.files[0]; fileIn.value = ''; if (!f) return; const ids = await app.importFiles([{ file: f, path: 'My Samples/Loops' }]); if (ids[0]) app.openInSlicer(ids[0], ch.id); } });
+    const bpmBox = numbox({ value: +p.bpm.toFixed(2), min: 30, max: 300, step: 0.1, fine: 0.01, pps: 3, cls: 'tempo', title: 'Loop tempo (BPM)', fmt: v => (+v).toFixed(2), onInput: v => { p.bpm = v; p.end = Math.min(smp()?.buffer.duration ?? 1e9, p.start + p.bars * 240 / v); changed(true); }, onCommit: commit });
+    const mulB = (label, f) => h('button', { class: 'btn sm', title: 'Tempo ' + label, onclick: () => { p.bpm = Math.max(30, Math.min(300, p.bpm * f)); p.bars = Math.max(1, Math.round(p.bars * f)); p.end = Math.min(smp()?.buffer.duration ?? 1e9, p.start + p.bars * 240 / p.bpm); bpmBox.set(+p.bpm.toFixed(2)); changed(true); commit(); } }, label);
+    const barsSel = select([1, 2, 4, 8, 16].map(b => [b + (b > 1 ? ' bars' : ' bar'), b]), p.bars, v => { p.bars = +v; const d = smp()?.buffer.duration ?? 1e9; p.end = Math.min(d, p.start + p.bars * 240 / p.bpm); changed(true); commit(); }, 'sm');
+    const modeSel = select([['Slices — keep pitch', 0], ['Resample — follow tempo', 1]], p.mode, v => { p.mode = +v; changed(true); commit(); }, 'sm');
+    const sliceSel = select(SLICINGS, p.slicing, v => { p.slicing = +v; changed(true); commit(); }, 'sm');
+    const sens = knob({ label: 'Sensitivity', min: 0, max: 1, def: 0.5, value: p.sens, unit: '%', size: 28, onInput: v => { p.sens = v; changed(true); }, onCommit: commit });
+    const snapT = toggle('Snap 1/16', !!p.snap, v => { p.snap = v ? 1 : 0; changed(true); commit(); }, 'Line transient slices up with the 1/16 grid');
+    const autoT = toggle('Auto pattern', W.autoPat, v => { W.autoPat = v; }, 'Rewrite the pattern automatically when you change the slicing');
+    const infoEl = h('div', { class: 'sl-info' });
+    const info = () => { const s = smp(); infoEl.textContent = s ? `${s.name} · ${(+p.bpm.toFixed(2))} BPM · ${p.bars} bar${p.bars > 1 ? 's' : ''} · loop ${p.start.toFixed(3)}–${p.end.toFixed(3)} s · ${p.slices.length} slices · project ${app.p.bpm} BPM` : 'Load or drop a loop to start'; };
+    const cv = h('canvas', { class: 'sl-cv' });
+    const X = t => { const s = smp(), w = cv.getBoundingClientRect().width; return s ? t / s.buffer.duration * w : 0; };
+    const T = x => { const s = smp(), w = cv.getBoundingClientRect().width; return s ? Math.max(0, Math.min(s.buffer.duration, x / w * s.buffer.duration)) : 0; };
+    function draw() {
+      const { c, w, h: H } = fitCanvas(cv), s = smp(); c.fillStyle = '#121619'; c.fillRect(0, 0, w, H);
+      if (!s) { c.fillStyle = '#6b7480'; c.font = '14px system-ui'; c.fillText('Drop a loop here (or press Load) — BPM, loop points and slices are found automatically', 16, H / 2); return; }
+      drawWave(c, s.buffer, 0, 18, w, H - 24, '#ef7f4d');
+      const xs = X(p.start), xe = X(p.end); c.fillStyle = 'rgba(0,0,0,.55)'; c.fillRect(0, 0, xs, H); c.fillRect(xe, 0, w - xe, H);
+      const beat = 60 / p.bpm;
+      for (let t = p.start, k = 0; t <= p.end + 1e-6; t += beat, k++) { c.fillStyle = k % 4 ? 'rgba(255,255,255,.10)' : 'rgba(255,255,255,.28)'; c.fillRect(Math.round(X(t)), 14, 1, H - 14); if (k % 4 === 0 && t < p.end - 1e-3) { c.fillStyle = '#9aa4b1'; c.font = '10px system-ui'; c.fillText(String(k / 4 + 1), X(t) + 3, 11); } }
+      p.slices.forEach((t, i) => { const x = Math.round(X(t)); c.fillStyle = '#7dffa1'; c.fillRect(x, 14, 1.5, H - 14); c.fillStyle = '#0d2016'; c.fillRect(x, H - 14, 18, 14); c.fillStyle = '#7dffa1'; c.font = '9px system-ui'; c.fillText(String(i + 1), x + 2, H - 4); });
+      for (const [x, lbl] of [[xs, '['], [xe, ']']]) { c.fillStyle = '#ff9a3c'; c.fillRect(x - 1, 0, 3, H); c.fillRect(lbl === '[' ? x : x - 10, 0, 10, 12); }
+      const pv = app.engine.pvInfo; if (pv?.region && pv.id === s.id) { const pos = p.start + ((app.engine.ctx.currentTime - pv.t0) % (p.end - p.start)); c.fillStyle = '#fff'; c.fillRect(X(pos), 0, 2, H); }
+    }
+    let drag = null;
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('pointerdown', e => {
+      const s = smp(); if (!s) { fileIn.click(); return; } const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+      const near = t => Math.abs(X(t) - x) < 7;
+      const si = p.slices.findIndex((t, i) => i > 0 && near(t));
+      if (e.button === 2) { if (si > 0) { p.slices.splice(si, 1); p.slicing = 0; sliceSel.value = '0'; if (W.autoPat) app.slicerPattern(ch, true); changed(false); commit(); } return; }
+      cv.setPointerCapture(e.pointerId);
+      if (near(p.start)) drag = { m: 's' }; else if (near(p.end)) drag = { m: 'e' }; else if (si > 0) drag = { m: 'sl', i: si };
+      else { const t = T(x); if (t >= p.start && t < p.end) { let i = p.slices.length - 1; while (i > 0 && p.slices[i] > t) i--; app.engine.previewNote(ch.id, 60 + i, 0.9, null); hint('Slice ' + (i + 1) + ' → key ' + (60 + i)); } }
+    });
+    cv.addEventListener('dblclick', e => { const r = cv.getBoundingClientRect(), t = T(e.clientX - r.left); if (t > p.start + 0.01 && t < p.end - 0.01) { p.slices.push(t); p.slices.sort((a, b) => a - b); p.slicing = 0; sliceSel.value = '0'; if (W.autoPat) app.slicerPattern(ch, true); changed(false); commit(); } });
+    cv.addEventListener('pointermove', e => {
+      const r = cv.getBoundingClientRect(), x = e.clientX - r.left, t = T(x);
+      if (!drag) { cv.style.cursor = smp() && ([p.start, p.end].some(v => Math.abs(X(v) - x) < 7) || p.slices.some((v, i) => i > 0 && Math.abs(X(v) - x) < 7)) ? 'ew-resize' : 'pointer'; return; }
+      if (drag.m === 's') { p.start = Math.max(0, Math.min(p.end - 0.05, t)); p.bpm = p.bars * 240 / (p.end - p.start); }
+      else if (drag.m === 'e') { p.end = Math.max(p.start + 0.05, t); p.bpm = p.bars * 240 / (p.end - p.start); }
+      else { p.slices[drag.i] = Math.max(p.slices[drag.i - 1] + 0.01, Math.min((p.slices[drag.i + 1] ?? p.end) - 0.01, t)); }
+      bpmBox.set(+p.bpm.toFixed(2)); hint(drag.m === 'sl' ? 'Slice ' + (drag.i + 1) + ' at ' + t.toFixed(3) + ' s' : 'Loop ' + p.start.toFixed(3) + '–' + p.end.toFixed(3) + ' s → ' + p.bpm.toFixed(2) + ' BPM');
+      changed(drag.m !== 'sl');
+    });
+    cv.addEventListener('pointerup', () => { if (!drag) return; if (drag.m === 'sl') { p.slicing = 0; sliceSel.value = '0'; if (W.autoPat) app.slicerPattern(ch, true); } drag = null; commit(); });
+    cv.addEventListener('dragover', e => { if (hasFiles(e) || dragData(e)?.kind === 'sample') e.preventDefault(); });
+    cv.addEventListener('drop', async e => { e.preventDefault(); const d = dragData(e); let id = d?.kind === 'sample' ? d.id : null; if (!id && hasFiles(e)) id = (await app.importFiles(await app.filesFromDrop(e.dataTransfer)))[0]; if (id) app.openInSlicer(id, ch.id); });
+    const tick = () => { if (!cv.isConnected) return; if (app.engine.pvInfo?.region) draw(); requestAnimationFrame(tick); };
+    requestAnimationFrame(() => { draw(); info(); tick(); }); W.onResize(draw);
+    const K = (k, label, min, max, unit, def, curve) => knob({ label, min, max, def, value: p[k] ?? def, unit, curve, size: 30, onInput: v => { p[k] = v; app.touch('param'); }, onCommit: commit });
+    return h('div', { class: 'plug-body sl' },
+      h('div', { class: 'plug-bar' }, h('b', { class: 'brand sl-b' }, 'LOOP SLICER'), h('button', { class: 'btn sm', onclick: () => fileIn.click() }, 'Load…'), fileIn,
+        h('button', { class: 'btn sm pri', title: 'Detect BPM, loop points and slices again', onclick: () => { if (!smp()) return; const perfect = app.slicerAnalyze(ch); app.slicerPattern(ch, true); app.commit('preset'); toast(`${(+ch.params.bpm.toFixed(2))} BPM · ${ch.params.bars} bars${perfect ? ' (exact loop)' : ''}`); } }, '⟳ Auto-detect'),
+        h('div', { class: 'kctl' }, bpmBox, h('div', { class: 'kl' }, 'Loop BPM')), mulB('½×', 0.5), mulB('×2', 2), barsSel,
+        h('button', { class: 'btn sm', title: 'Set the project tempo to this loop’s tempo', onclick: () => { app.engine.setTempo(Math.round(p.bpm * 100) / 100); app.commit('bpm'); info(); } }, 'Use as project BPM')),
+      cv, infoEl,
+      h('div', { class: 'sects' },
+        sect('SLICING', h('div', { class: 'kctl selctl' }, sliceSel, h('div', { class: 'kl' }, 'Cut at')), sens, snapT, h('div', { class: 'kctl selctl' }, modeSel, h('div', { class: 'kl' }, 'Playback'))),
+        sect('SOUND', K('gain', 'Gain', 0, 2, '%', 1), K('pitch', 'Pitch', -24, 24, 'st', 0), K('att', 'Fade in', 0.0005, 0.05, 's', 0.002, 'log'), K('rel', 'Fade out', 0.002, 0.2, 's', 0.012, 'log')),
+        sect('PATTERN & EXPORT',
+          h('button', { class: 'btn sm', onclick: () => app.engine.pvInfo?.region ? app.engine.stopPreview() : smp() && app.engine.previewRegion(ch.sampleId, p.start, p.end) }, '▶ / ■ Loop'),
+          h('button', { class: 'btn sm pri', onclick: () => app.slicerPattern(ch) }, 'Make pattern'), autoT,
+          h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'loop') }, 'Save loop'),
+          h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'tempo') }, 'Save at project BPM'),
+          h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'slices') }, 'Save slices'))),
+      h('div', { class: 'fx-tip' }, 'Orange handles = loop start/end (dragging them retunes the BPM) · green lines = slices: drag to move, double-click to add, right-click to remove · click a slice to hear it. “Slices” keeps the pitch at any tempo; “Resample” speeds the whole loop up or down like a record.'));
+  }
+
+  /* ---------------- Waveshaper curve editor ---------------- */
+  function shaperEditor(f, W) {
+    const p = f.params, commit = () => app.commit('mixer');
+    if (!Array.isArray(p.pts) || p.pts.length < 2) p.pts = SHAPER_DEFAULT.map(x => [...x]);
+    const set = pts => { p.pts = pts; app.touch('param'); draw(); };
+    const cv = h('canvas', { class: 'ws-cv' });
+    const PAD = 10;
+    const geo = () => { const r = cv.getBoundingClientRect(); return { r, w: r.width - PAD * 2, hh: r.height - PAD * 2 }; };
+    const toPx = (x, y) => { const { w, hh } = geo(); return [PAD + x * w, PAD + (1 - y) * hh]; };
+    const fromPx = (px, py) => { const { w, hh } = geo(); return [Math.max(0, Math.min(1, (px - PAD) / w)), Math.max(0, Math.min(1, 1 - (py - PAD) / hh))]; };
+    const midOf = j => { const a = p.pts[j], b = p.pts[j + 1], x = (a[0] + b[0]) / 2; return [x, evalCurve(p.pts, x)]; };
+    function draw() {
+      const { c, w: W2, h: H2 } = fitCanvas(cv), w = W2 - PAD * 2, hh = H2 - PAD * 2;
+      c.fillStyle = '#152029'; c.fillRect(0, 0, W2, H2);
+      c.strokeStyle = 'rgba(255,255,255,.06)'; c.lineWidth = 1;
+      for (let i = 1; i < 16; i++) { const x = PAD + w * i / 16, y = PAD + hh * i / 16; c.beginPath(); c.moveTo(x, PAD); c.lineTo(x, PAD + hh); c.moveTo(PAD, y); c.lineTo(PAD + w, y); c.stroke(); }
+      c.strokeStyle = 'rgba(255,255,255,.16)';
+      for (let i = 1; i < 4; i++) { const x = PAD + w * i / 4, y = PAD + hh * i / 4; c.beginPath(); c.moveTo(x, PAD); c.lineTo(x, PAD + hh); c.moveTo(PAD, y); c.lineTo(PAD + w, y); c.stroke(); }
+      c.strokeStyle = 'rgba(255,255,255,.12)'; c.setLineDash([4, 4]); c.beginPath(); c.moveTo(PAD, PAD + hh); c.lineTo(PAD + w, PAD); c.stroke(); c.setLineDash([]);
+      c.strokeStyle = '#ffb766'; c.lineWidth = 2.2; c.beginPath();
+      for (let i = 0; i <= w; i++) { const u = i / w, y = evalCurve(p.pts, u), [px, py] = toPx(u, y); i ? c.lineTo(px, py) : c.moveTo(px, py); }
+      c.stroke();
+      c.lineWidth = 1.5;
+      for (let j = 0; j < p.pts.length - 1; j++) { if (p.pts[j + 1][0] - p.pts[j][0] < 0.03) continue; const [mx, my] = toPx(...midOf(j)); c.strokeStyle = Math.abs(p.pts[j][2] || 0) > 0.01 ? '#7dffa1' : 'rgba(255,255,255,.5)'; c.beginPath(); c.arc(mx, my, 4, 0, 7); c.stroke(); }
+      for (const pt of p.pts) { const [px, py] = toPx(pt[0], pt[1]); c.fillStyle = '#fff'; c.fillRect(px - 3.5, py - 3.5, 7, 7); c.strokeStyle = '#ff9a3c'; c.strokeRect(px - 3.5, py - 3.5, 7, 7); }
+      c.fillStyle = 'rgba(255,255,255,.4)'; c.font = '10px system-ui'; c.fillText(p.uni ? 'unipolar' : 'bipolar', PAD + 4, PAD + 12);
+    }
+    const hitPoint = (px, py) => p.pts.findIndex(pt => { const [x, y] = toPx(pt[0], pt[1]); return Math.abs(x - px) < 8 && Math.abs(y - py) < 8; });
+    const hitMid = (px, py) => { for (let j = 0; j < p.pts.length - 1; j++) { if (p.pts[j + 1][0] - p.pts[j][0] < 0.03) continue; const [x, y] = toPx(...midOf(j)); if (Math.abs(x - px) < 8 && Math.abs(y - py) < 8) return j; } return -1; };
+    const clone = () => p.pts.map(x => [...x]);
+    function addPoint(px, py) {
+      const [x, y] = fromPx(px, py), pts = clone(); let j = pts.findIndex(q => q[0] > x); if (j <= 0) return;
+      pts.splice(j, 0, [x, y, 0]); set(pts); commit();
+    }
+    let drag = null;
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('pointerdown', e => {
+      const { r } = geo(), px = e.clientX - r.left, py = e.clientY - r.top, i = hitPoint(px, py);
+      if (e.button === 2) { if (i > 0 && i < p.pts.length - 1) { const pts = clone(); pts.splice(i, 1); set(pts); commit(); } else if (i < 0) addPoint(px, py); return; }
+      cv.setPointerCapture(e.pointerId);
+      if (i >= 0) { drag = { mode: 'pt', i }; return; }
+      const j = hitMid(px, py); if (j >= 0) { drag = { mode: 'ten', j, y0: e.clientY, k0: p.pts[j][2] || 0 }; return; }
+    });
+    cv.addEventListener('dblclick', e => { const { r } = geo(); const px = e.clientX - r.left, py = e.clientY - r.top; if (hitPoint(px, py) < 0 && hitMid(px, py) < 0) addPoint(px, py); });
+    cv.addEventListener('pointermove', e => {
+      const { r } = geo(), px = e.clientX - r.left, py = e.clientY - r.top;
+      if (!drag) { cv.style.cursor = hitPoint(px, py) >= 0 ? 'move' : hitMid(px, py) >= 0 ? 'ns-resize' : 'crosshair'; return; }
+      const pts = clone();
+      if (drag.mode === 'pt') {
+        let [x, y] = fromPx(px, py); const i = drag.i, last = pts.length - 1;
+        if (i === 0) x = 0; else if (i === last) x = 1; else x = Math.max(pts[i - 1][0] + 0.002, Math.min(pts[i + 1][0] - 0.002, x));
+        if (!e.shiftKey) { const g = 1 / 32; if (Math.abs(x / g - Math.round(x / g)) < 0.2 && i > 0 && i < last) x = Math.round(x / g) * g; }
+        pts[i][0] = x; pts[i][1] = y; hint(`In ${(x * 2 - 1).toFixed(2)} → out ${(y * 2 - 1).toFixed(2)}`);
+      } else { pts[drag.j][2] = Math.max(-1, Math.min(1, drag.k0 + (drag.y0 - e.clientY) / 120 * (pts[drag.j + 1][1] >= pts[drag.j][1] ? -1 : 1))); hint('Tension ' + Math.round(pts[drag.j][2] * 100) + '%'); }
+      set(pts);
+    });
+    cv.addEventListener('pointerup', () => { if (drag) { drag = null; commit(); } });
+    new ResizeObserver(draw).observe(cv);
+    const curveSel = select([['Preset curves…', ''], ...Object.keys(SHAPER_CURVES).map(k => [k, k])], '', v => { if (!v) return; set(SHAPER_CURVES[v]()); commit(); curveSel.value = ''; }, 'sm');
+    const K = (k, label, min, max, unit, def) => knob({ label, min, max, def, value: p[k] ?? def, unit, size: 40, onInput: v => { p[k] = v; app.touch('param'); }, onCommit: commit });
+    const uniT = toggle('Unipolar', !!p.uni, v => { p.uni = v ? 1 : 0; app.touch('param'); commit(); draw(); }, 'Unipolar: the curve shapes the signal’s size and is mirrored for the negative half');
+    const cenT = toggle('Center', p.center !== 0, v => { p.center = v ? 1 : 0; app.touch('param'); commit(); }, 'Remove the DC offset that asymmetric curves create');
+    const osSel = select([['Off', 0], ['2x', 1], ['4x', 2]], p.os ?? 2, v => { p.os = +v; app.touch('param'); commit(); }, 'sm');
+    const onB = toggle(f.on === false ? 'Bypassed' : 'On', f.on !== false, v => { f.on = v; onB.textContent = v ? 'On' : 'Bypassed'; commit(); });
+    return h('div', { class: 'plug-body ws' },
+      h('div', { class: 'plug-bar' }, h('b', { class: 'brand' }, 'WAVESHAPER'), onB, curveSel, h('button', { class: 'btn sm', onclick: () => { set(SHAPER_DEFAULT.map(x => [...x])); commit(); } }, 'Reset')),
+      cv,
+      h('div', { class: 'ws-ctl' }, K('pre', 'Pre', -24, 24, 'dB', 0), K('mix', 'Mix', 0, 1, '%', 1), K('post', 'Post', -24, 12, 'dB', 0),
+        h('div', { class: 'ws-opts' }, h('div', { class: 'ws-row' }, h('span', { class: 'wlbl' }, 'Oversample'), osSel), h('div', { class: 'ws-row' }, uniT, cenT))),
+      h('div', { class: 'fx-tip' }, 'Drag the square points · double-click or right-click empty space to add a point · right-click a point to remove it · drag the round handles to bend a segment · hold Shift to move freely'));
   }
 
   /* ---------------- user presets (localStorage) ---------------- */

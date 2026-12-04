@@ -95,6 +95,7 @@ export function initBrowser(app) {
     add('Instruments/Wavecraft', { kind: 'inst', type: 'wavecraft', name: 'Wavecraft', sub: 'wavetable synth', icon: '◈' });
     add('Instruments/Zenith', { kind: 'inst', type: 'zenith', name: 'Zenith', sub: 'tone-library synth', icon: '◆' });
     add('Instruments/Sampler', { kind: 'inst', type: 'sampler', name: 'Sampler', sub: 'empty sampler', icon: '♪' });
+    add('Instruments/Loop Slicer', { kind: 'inst', type: 'slicer', name: 'Loop Slicer', sub: 'BPM-detect & chop loops', icon: '✂' });
     for (const pr of WC_PRESETS) add('Wavecraft Presets/' + pr.name, { kind: 'inst', type: 'wavecraft', preset: pr.name, name: pr.name, icon: '◈' });
     for (const t of ZEN_TONES) add('Zenith Tones/' + t.cat + '/' + t.name, { kind: 'inst', type: 'zenith', preset: t.name, cat: t.cat, name: t.name, icon: '◆' });
     for (const k in FX_DEFS) add('Effects/' + FX_DEFS[k].name, { kind: 'fx', type: k, name: FX_DEFS[k].name, icon: '✦' });
@@ -107,7 +108,7 @@ export function initBrowser(app) {
   function preview(it, frac = 0, force = false) {
     if (!it) return;
     if (it.kind === 'sample') app.engine.previewSample(it.id, frac, auto.loop);
-    else if (it.kind === 'inst' && it.type !== 'sampler') {
+    else if (it.kind === 'inst' && it.type !== 'sampler' && it.type !== 'slicer') {
       const params = it.type === 'zenith' ? zenParams(ZEN_TONES.find(t => t.name === it.preset) || ZEN_TONES[0]) : { ...WC_DEF, ...(WC_PRESETS.find(p => p.name === it.preset)?.p || {}) };
       const n = auditionNotes(it); app.engine.previewInstrument(it.type, params, n, n.len || 1.2);
     } else if (force) hint('Nothing to preview for this item');
@@ -215,6 +216,7 @@ export function initBrowser(app) {
         { label: 'Add to channel rack', fn: () => app.addSamplerChannel(it.id) },
         { label: 'Replace selected channel’s sample', fn: () => app.replaceSample(app.p.sel, it.id) },
         { label: 'Add to playlist as audio clip', fn: () => app.addAudioClip(it.id) },
+        { label: '✂ Chop in Loop Slicer (auto BPM + pattern)', fn: () => app.openInSlicer(it.id) },
         it.user ? '-' : null,
         it.user ? { label: 'Delete from My Samples', fn: async () => { await dbDel(it.id); app.samples.delete(it.id); render(); } } : null
       ]);

@@ -251,3 +251,33 @@ body.nobrowser #browser { display: none; }
 ::-webkit-scrollbar-track { background: transparent; }
 @media (max-width: 1300px) { .pat-step { display: none; } .menu-btn.edit { display: none; } .logo { font-size: 13px; } .menu-btn { padding: 5px 5px; } .time { font-size: 15px; min-width: 76px; } .top-meter { width: 46px; } }
 @media (max-width: 1150px) { #browser { width: 190px; } .tb-group.wins .wbtn { font-size: 10px; padding: 3px 4px; } .tb-group.col .tb-l { display: none; } }
+
+/* waveshaper */
+.plug-body.ws { gap: 8px; }
+.ws-cv { width: 100%; aspect-ratio: 1 / 1; max-height: 330px; min-height: 180px; border-radius: 6px; border: 1px solid #0b1015; display: block; touch-action: none; }
+.ws-ctl { display: flex; align-items: flex-end; gap: 16px; padding: 4px 2px; }
+.ws-opts { margin-left: auto; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.ws-row { display: flex; align-items: center; gap: 6px; }
+
+/* loop slicer */
+.sl-cv { width: 100%; height: 190px; border-radius: 6px; border: 1px solid #0b0e11; display: block; touch-action: none; flex: none; }
+.sl-info { color: var(--dim); font: 11px ui-monospace, Menlo, monospace; }
+.brand.sl-b { color: #ef7f4d; }
+.plug-body.sl .sect-b { align-items: center; }
+
+/* step graph */
+.sgraph { display: flex; align-items: flex-end; gap: 6px; padding: 2px 4px 6px; background: #1b2025; border-radius: 6px; min-width: max-content; }
+.sg-l { position: absolute; font-size: 10px; color: var(--dim); padding: 4px 8px; }
+.sgraph { position: relative; }
+.sg-cells { align-items: flex-end; height: 54px; cursor: ns-resize; }
+.sgc { width: 20px; height: 54px; flex: none; background: #23292f; border-radius: 3px; position: relative; overflow: hidden; }
+.sgc:nth-child(4n+1) { margin-left: 3px; }
+.sgc.alt { background: #2a2326; }
+.sgc i { position: absolute; left: 3px; right: 3px; bottom: 0; background: #3d4650; border-radius: 2px 2px 0 0; }
+.sgc.on i { background: linear-gradient(#ffd0a0, var(--acc)); }
+/* automation editor */
+.au-cv { width: 100%; flex: 1; min-height: 150px; border-radius: 6px; border: 1px solid #0b0a10; display: block; touch-action: none; }
+.plug-body.au { height: 100%; }
+.brand.au-b { color: #c993ff; }
+.tbtn.tools { padding: 2px 8px; white-space: nowrap; flex: none; }
+.wtools .sel.sm { max-width: 120px; }

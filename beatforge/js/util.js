@@ -98,6 +98,7 @@ export function knob(o) {
   svg.addEventListener('dblclick', e => { e.stopPropagation(); setV(def, true); o.onCommit?.(v); });
   svg.addEventListener('wheel', e => { e.preventDefault(); setV(m.v(clamp(m.n(v) - Math.sign(e.deltaY) * (e.shiftKey ? 0.005 : 0.025), 0, 1)), true); clearTimeout(el._wt); el._wt = setTimeout(() => o.onCommit?.(v), 350); }, { passive: false });
   hintable(el, txt);
+  if (o.menu) el.addEventListener('contextmenu', e => { e.preventDefault(); o.menu(e); });
   el.set = nv => { v = nv; draw(); }; el.get = () => v;
   draw(); return el;
 }
@@ -117,6 +118,7 @@ export function fader(o) {
   el.addEventListener('dblclick', () => { setV(def, true); o.onCommit?.(v); });
   el.addEventListener('wheel', e => { e.preventDefault(); setV(m.v(clamp(m.n(v) - Math.sign(e.deltaY) * 0.02, 0, 1)), true); clearTimeout(el._wt); el._wt = setTimeout(() => o.onCommit?.(v), 350); }, { passive: false });
   hintable(el, txt);
+  if (o.menu) el.addEventListener('contextmenu', e => { e.preventDefault(); o.menu(e); });
   el.set = nv => { v = nv; draw(); }; draw(); return el;
 }
 

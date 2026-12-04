@@ -32,7 +32,7 @@ export function reverseBuffer(buf) {
 class FX {
   constructor(ctx, env) { this.ctx = ctx; this.env = env || {}; this.bpm = this.env.bpm || 140; this.input = ctx.createGain(); this.output = ctx.createGain(); this.p = {}; this.nodes = []; this.ready = false; }
   n(node) { this.nodes.push(node); return node; }
-  init(defs, params) { for (const d of defs) this.p[d.k] = params?.[d.k] ?? d.def; for (const d of defs) this.apply(d.k); this.ready = true; }
+  init(defs, params) { for (const d of defs) this.p[d.k] = params?.[d.k] ?? (Array.isArray(d.def) ? d.def.map(x => [...x]) : d.def); for (const d of defs) this.apply(d.k); this.ready = true; }
   sp(param, v) { if (this.ready && !this.env.offline) param.setTargetAtTime(v, this.ctx.currentTime, 0.012); else param.value = v; }
   setAll(params) { for (const k in params) if (params[k] !== this.p[k]) { this.p[k] = params[k]; this.apply(k); } }
   tempo(b) { this.bpm = b; this.onTempo?.(); }
@@ -327,7 +327,7 @@ export const DEFS = {
   tape: { name: 'Lo-Fi Tape', cls: Tape, params: [P('wow', 'Wow', 0, 1, 0.3, '%'), P('flutter', 'Flutter', 0, 1, 0.25, '%'), P('sat', 'Saturation', 0, 1, 0.3, '%'), P('tone', 'Tone', 1000, 20000, 6500, 'Hz', 'log'), P('noise', 'Hiss', 0, 1, 0.15, '%'), P('wet', 'Wet', 0, 1, 1, '%'), P('dry', 'Dry', 0, 1, 0, '%')] }
 };
 export const FX_DEFS = DEFS;
-export function fxDefaults(type) { const o = {}; for (const d of DEFS[type].params) o[d.k] = d.def; return o; }
+export function fxDefaults(type) { const o = {}; for (const d of DEFS[type].params) o[d.k] = Array.isArray(d.def) ? d.def.map(x => [...x]) : d.def; return o; }
 
 /* ======================= more effects ======================= */
 // Build a PeriodicWave from a phase function (0..1 -> value); returns the wave and the function's mean.
@@ -345,50 +345,54 @@ const syncBeats = (p, k = 'sync') => SYNC[p[k] | 0]?.[1] || 0;
 const LFO_SHAPES = [['Sine', 0], ['Triangle', 1], ['Square', 2], ['Saw', 3]];
 const oscType = i => ['sine', 'triangle', 'square', 'sawtooth'][i | 0] || 'sine';
 
+// Drawable-curve waveshaper. pts: [[x, y, tension], ...] in 0..1 (tension bends the segment to the next point).
+const tens = (t, k) => (Math.abs(k) < 1e-3 ? t : (Math.exp(k * 6 * t) - 1) / (Math.exp(k * 6) - 1));
+export function evalCurve(pts, u) {
+  if (u <= pts[0][0]) return pts[0][1];
+  for (let j = 0; j < pts.length - 1; j++) {
+    const [x0, y0, k] = pts[j], [x1, y1] = pts[j + 1];
+    if (u <= x1) { const t = x1 - x0 > 1e-6 ? (u - x0) / (x1 - x0) : 1; return y0 + (y1 - y0) * tens(t, k || 0); }
+  }
+  return pts[pts.length - 1][1];
+}
+export function shaperTable(pts, uni, n = 4096) {
+  const cv = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; cv[i] = uni ? Math.sign(x) * evalCurve(pts, Math.abs(x)) : evalCurve(pts, (x + 1) / 2) * 2 - 1; }
+  return cv;
+}
+const sampled = (fn, n = 24, uni = false) => Array.from({ length: n + 1 }, (_, k) => { const u = k / n, x = uni ? u : u * 2 - 1, y = fn(x); return [u, Math.max(0, Math.min(1, uni ? y : (y + 1) / 2)), 0]; });
+export const SHAPER_DEFAULT = [[0, 0.02, 0.55], [0.5, 0.5, -0.55], [1, 0.98, 0]];
+export const SHAPER_CURVES = {
+  'S-curve (soft)': () => SHAPER_DEFAULT.map(p => [...p]),
+  'Linear (clean)': () => [[0, 0, 0], [1, 1, 0]],
+  'Hard clip': () => [[0, 0.05, 0], [0.3, 0.05, 0], [0.7, 0.95, 0], [1, 0.95, 0]],
+  'Tube (asymmetric)': () => sampled(x => x >= 0 ? 1 - Math.exp(-3 * x) : -(1 - Math.exp(1.6 * x)) * 0.75),
+  'Sine fold': () => sampled(x => Math.sin(x * Math.PI * 1.5), 32),
+  'Double fold': () => sampled(x => Math.sin(x * Math.PI * 2.5), 48),
+  'Full rectify': () => sampled(x => Math.abs(x) * 2 - 1, 2),
+  'Half-wave': () => [[0, 0.5, 0], [0.5, 0.5, 0], [1, 1, 0]],
+  'Stairs (crush)': () => { const o = []; const n = 6; for (let i = 0; i < n; i++) { const y = i / (n - 1); o.push([i / n, y, 0], [Math.min(1, (i + 1) / n - 0.002), y, 0]); } o[o.length - 1][0] = 1; return o; },
+  'Expander': () => sampled(x => x * x * x, 16),
+  'Dead-zone gate': () => [[0, 0, 0], [0.47, 0.47, 0], [0.475, 0.5, 0], [0.525, 0.5, 0], [0.53, 0.53, 0], [1, 1, 0]],
+  'Invert': () => [[0, 1, 0], [1, 0, 0]],
+  'Wobble': () => sampled(x => x + 0.25 * Math.sin(x * Math.PI * 6), 40)
+};
 class Waveshaper extends FX {
   constructor(c, env, p) {
     super(c, env); const n = x => this.n(x);
-    this.dry = n(c.createGain()); this.pre = n(c.createBiquadFilter()); this.pre.type = 'highpass';
-    this.sh = n(c.createWaveShaper()); this.sh.oversample = '4x';
-    this.bias = n(c.createConstantSource()); this.bg = n(c.createGain());
-    this.dc = n(c.createBiquadFilter()); this.dc.type = 'highpass'; this.dc.frequency.value = 12;
-    this.tone = n(c.createBiquadFilter()); this.tone.type = 'lowpass'; this.wet = n(c.createGain()); this.post = n(c.createGain());
+    this.dry = n(c.createGain()); this.pre = n(c.createGain()); this.sh = n(c.createWaveShaper());
+    this.dc = n(c.createBiquadFilter()); this.dc.type = 'highpass'; this.post = n(c.createGain()); this.wet = n(c.createGain());
     this.input.connect(this.dry).connect(this.output);
-    this.input.connect(this.pre).connect(this.sh).connect(this.dc).connect(this.tone).connect(this.post).connect(this.wet).connect(this.output);
-    this.bias.connect(this.bg).connect(this.sh); this.bias.start();
-    this.init(DEFS.shaper.params, p); this.curve();
-  }
-  curve() {
-    const k = dbg(this.p.drive), t = this.p.type | 0, sh = this.p.shape, n = 4096, cv = new Float32Array(n);
-    const steps = 2 + Math.round(sh * 30), cl = v => Math.max(-1, Math.min(1, v));
-    for (let i = 0; i < n; i++) {
-      const x = i / (n - 1) * 2 - 1, v = k * x; let y;
-      switch (t) {
-        case 1: y = cl(v); break;
-        case 2: y = Math.sin(v * Math.PI / 2 * (1 + sh * 3)); break;
-        case 3: { let u = ((v * (1 + sh * 3) + 1) % 4 + 4) % 4; y = u < 2 ? u - 1 : 3 - u; break; }
-        case 4: { const z = cl(v), t3 = 4 * z ** 3 - 3 * z, t5 = 16 * z ** 5 - 20 * z ** 3 + 5 * z; y = (1 - sh) * Math.tanh(v) + sh * (0.6 * t3 + 0.4 * t5); break; }
-        case 5: y = Math.abs(Math.tanh(v)) * (0.5 + sh) - (0.5 + sh) * 0.5 + Math.tanh(v) * (1 - sh) * 0.5; break;
-        case 6: y = Math.max(-sh * 0.3, Math.tanh(v)); break;
-        case 7: y = Math.round(Math.tanh(v) * steps) / steps; break;
-        case 8: { const z = cl(v); y = 1.5 * (z - z ** 3 / 3); break; }
-        case 9: y = v >= 0 ? 1 - Math.exp(-v) : -(1 - Math.exp(v * (0.4 + sh))) * 0.8; break;
-        case 10: y = Math.atan(v * (1 + sh * 4)) / Math.atan(k * (1 + sh * 4)); break;
-        case 11: y = Math.sign(v) * (1 - Math.exp(-Math.abs(v) * (1 + sh * 3))) * (1 - 0.3 * sh * Math.cos(v * 6)); break;
-        default: y = Math.tanh(v) / Math.tanh(Math.max(1, k));
-      }
-      cv[i] = y;
-    }
-    this.sh.curve = cv;
+    this.input.connect(this.pre).connect(this.sh).connect(this.dc).connect(this.post).connect(this.wet).connect(this.output);
+    this.init(DEFS.shaper.params, p);
   }
   apply(k) {
     const p = this.p;
-    if (k === 'drive' || k === 'type' || k === 'shape') this.curve();
-    else if (k === 'bias') this.sp(this.bg.gain, p.bias * 0.5);
-    else if (k === 'pre') this.sp(this.pre.frequency, p.pre);
-    else if (k === 'tone') this.sp(this.tone.frequency, p.tone);
-    else if (k === 'out') this.sp(this.post.gain, dbg(p.out));
-    else if (k === 'wet') this.sp(this.wet.gain, p.wet); else if (k === 'dry') this.sp(this.dry.gain, p.dry);
+    if (k === 'pts' || k === 'uni') { if (Array.isArray(p.pts) && p.pts.length >= 2) this.sh.curve = shaperTable(p.pts, !!p.uni); }
+    else if (k === 'pre') this.sp(this.pre.gain, dbg(p.pre)); else if (k === 'post') this.sp(this.post.gain, dbg(p.post));
+    else if (k === 'mix') { this.sp(this.wet.gain, p.mix); this.sp(this.dry.gain, 1 - p.mix); }
+    else if (k === 'os') this.sh.oversample = ['none', '2x', '4x'][p.os | 0] || '4x';
+    else if (k === 'center') this.dc.frequency.value = p.center ? 10 : 1;
   }
 }
 
@@ -590,8 +594,7 @@ class Transient extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-tran
 class AutoWah extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-wah', 'wah', {}); } }
 
 Object.assign(DEFS, {
-  shaper: { name: 'Waveshaper', cls: Waveshaper, params: [SEL('type', 'Curve', [['Soft tanh', 0], ['Hard clip', 1], ['Sine fold', 2], ['Triangle fold', 3], ['Harmonics', 4], ['Rectify', 5], ['Half-wave', 6], ['Bit steps', 7], ['Cubic', 8], ['Tube asym', 9], ['Arctan', 10], ['Fuzz', 11]], 0),
-    P('drive', 'Drive', 0, 36, 12, 'dB'), P('shape', 'Shape', 0, 1, 0.5, '%'), P('bias', 'Bias', -1, 1, 0, '%'), P('pre', 'Low cut', 20, 1000, 20, 'Hz', 'log'), P('tone', 'Tone', 500, 20000, 12000, 'Hz', 'log'), P('out', 'Output', -24, 6, -6, 'dB'), P('wet', 'Wet', 0, 1, 1, '%'), P('dry', 'Dry', 0, 1, 0, '%')] },
+  shaper: { name: 'Waveshaper', cls: Waveshaper, params: [{ k: 'pts', label: 'Curve', type: 'curve', def: SHAPER_DEFAULT }, P('pre', 'Pre', -24, 24, 0, 'dB'), P('mix', 'Mix', 0, 1, 1, '%'), P('post', 'Post', -24, 12, 0, 'dB'), SEL('os', 'Oversample', [['Off', 0], ['2x', 1], ['4x', 2]], 2), TOG('uni', 'Unipolar', 0), TOG('center', 'Center', 1)] },
   flanger: { name: 'Flanger', cls: Flanger, params: [SEL('sync', 'Sync', SYNC_OPTS, 0), P('rate', 'Rate', 0.02, 5, 0.25, 'Hz', 'log'), P('depth', 'Depth', 0, 5, 2, 'ms'), P('delay', 'Delay', 3, 10, 3.5, 'ms'), P('fb', 'Feedback', -0.9, 0.9, 0.5, '%'), P('wet', 'Wet', 0, 1, 0.5, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
   tremolo: { name: 'Tremolo', cls: Tremolo, params: [SEL('sync', 'Sync', SYNC_OPTS, 5), P('rate', 'Rate', 0.1, 20, 5, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.7, '%'), SEL('shape', 'Shape', LFO_SHAPES, 0)] },
   autopan: { name: 'Auto Pan', cls: AutoPan, params: [SEL('sync', 'Sync', SYNC_OPTS, 8), P('rate', 'Rate', 0.05, 10, 0.5, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.8, '%'), SEL('shape', 'Shape', LFO_SHAPES, 0)] },

@@ -1,6 +1,7 @@
 // main.js — BeatForge Studio bootstrap: app state, history, persistence, top bar, keyboard/MIDI, file import/export.
 import { $, h, uid, knob, numbox, select, toggle, popup, toast, setHintEl, hint, download, isTyping, askText, debounce } from './util.js';
 import { Engine, renderProject, encodeWav } from './engine.js';
+import { analyze, makeSlices, sliceNotes, cut } from './slicer.js';
 import { buildFactory } from './kits.js';
 import { STEP, BEAT, BAR, COLORS, getPat, patLen, newChannel, newPattern, newProject, normalizeProject, dbPut, dbAll } from './state.js';
 import { defaultParams } from './instruments.js';
@@ -12,6 +13,7 @@ import { initPiano } from './ui/piano.js';
 import { initPlaylist } from './ui/playlist.js';
 import { initMixer } from './ui/mixer.js';
 import { initPlugins } from './ui/plugins.js';
+import { initAutomation } from './ui/autoedit.js';
 
 const PKEY = 'bf_project_v2';
 const bus = new EventTarget();
@@ -73,7 +75,7 @@ function freeInsert() { const used = new Set(app.p.channels.map(c => c.mixer)); 
 function link(ch) { const i = freeInsert(); ch.mixer = i; if (i && /^Insert \d+$/.test(app.p.mixer[i].name)) app.p.mixer[i].name = ch.name; }
 app.presetParams = (type, name) => defaultParams(type, name);
 app.addChannel = (type, preset) => {
-  const names = { wavecraft: 'Wavecraft', zenith: 'Zenith', sampler: 'Sampler' };
+  const names = { wavecraft: 'Wavecraft', zenith: 'Zenith', sampler: 'Sampler', slicer: 'Loop Slicer' };
   const ch = newChannel(type, preset && preset !== 'Init' ? preset : names[type], { preset, color: COLORS[app.p.channels.length % COLORS.length] });
   link(ch); app.p.channels.push(ch); app.p.sel = ch.id; app.commit('channels'); toast('Added ' + ch.name); return ch;
 };
@@ -104,6 +106,44 @@ app.deleteChannel = id => {
   app.p.playlist.clips = app.p.playlist.clips.filter(c => !(c.kind === 'audio' && c.ref === id));
   if (app.p.sel === id) app.p.sel = app.p.channels[Math.max(0, i - 1)]?.id || null;
   getWin('ch:' + id)?.close(); app.commit('channels');
+};
+/* ---- Loop Slicer ---- */
+app.slicerAnalyze = (ch, keep = {}) => {
+  const s = app.samples.get(ch.sampleId); if (!s) return null;
+  const { params, perfect } = analyze(s.id, s.buffer, { ...ch.params, ...keep });
+  ch.params = params; return perfect;
+};
+app.slicerReslice = ch => { const s = app.samples.get(ch.sampleId); if (s) ch.params.slices = makeSlices(s.id, s.buffer, ch.params); };
+app.slicerPattern = (ch, quiet) => {
+  const pat = app.pat(), notes = sliceNotes(ch.params); pat.notes[ch.id] = notes;
+  pat.steps = Math.min(64, Math.max(pat.steps, ch.params.bars * 16));
+  app.commit('notes'); if (!quiet) toast(`Pattern “${pat.name}” now plays the loop (${ch.params.slices.length} slices)`);
+};
+app.openInSlicer = (sid, chId) => {
+  const s = app.samples.get(sid); if (!s) return;
+  let ch = chId && app.chan(chId);
+  if (!ch) { ch = newChannel('slicer', s.name, { sampleId: sid, color: '#ef7f4d' }); link(ch); app.p.channels.push(ch); }
+  else ch.sampleId = sid;
+  app.p.sel = ch.id;
+  const perfect = app.slicerAnalyze(ch);
+  app.slicerPattern(ch, true);
+  toast(`${s.name}: ${(+ch.params.bpm.toFixed(2))} BPM · ${ch.params.bars} bar${ch.params.bars > 1 ? 's' : ''}${perfect ? ' (exact loop)' : ''} · ${ch.params.slices.length} slices · pattern made`, 3600);
+  app.openChannel(ch.id); return ch;
+};
+// Save the trimmed loop (optionally re-timed to the project tempo) or every slice as new samples.
+app.slicerExport = async (ch, what) => {
+  const s = app.samples.get(ch.sampleId), p = ch.params; if (!s) return;
+  const base = s.name.replace(/\s*\(.*\)$/, ''), out = [];
+  const add = async (buffer, path, name) => {
+    const data = await encodeWav(buffer).arrayBuffer(), id = 'u:' + uid();
+    try { await dbPut({ id, name, path: path + '/' + name, kind: 'sample', data }); } catch { /* */ }
+    app.samples.set(id, { id, name, path: path + '/' + name, buffer, kind: 'sample', factory: false, root: 60, oneshot: true }); out.push(id);
+  };
+  if (what === 'loop') await add(cut(s.buffer, p.start, p.end), 'My Samples/Loops', `${base} ${+p.bpm.toFixed(2)}bpm ${p.bars}bar`);
+  else if (what === 'tempo') { const rate = app.p.bpm / p.bpm; await add(cut(s.buffer, p.start, p.end, rate), 'My Samples/Loops', `${base} ${app.p.bpm}bpm ${p.bars}bar`); }
+  else for (let i = 0; i < p.slices.length; i++) await add(cut(s.buffer, p.slices[i], p.slices[i + 1] ?? p.end), 'My Samples/Slices/' + base, `${base} ${String(i + 1).padStart(2, '0')}`);
+  app.emit('samples'); toast(`Saved ${out.length} sample${out.length > 1 ? 's' : ''} to My Samples/${what === 'slices' ? 'Slices' : 'Loops'}`);
+  return out;
 };
 app.linkFreeInsert = id => { const ch = app.chan(id); if (ch) { link(ch); app.commit('chan'); } };
 app.addFxToSelected = type => { const ch = app.chan(app.p.sel); const i = ch?.mixer || 0; const k = app.p.mixer[i].fx.findIndex(x => !x); if (k < 0) { toast('No free FX slot on that track'); return; } app.p.mixer[i].fx[k] = { type, on: true, mix: 1, params: fxDefaults(type) }; app.commit('mixer'); app.views.mixer.select(i); app.showWin('mixer'); app.openFx(i, k); };
@@ -177,7 +217,7 @@ function buildTop() {
   const prevP = h('button', { class: 'tbtn pat-step', title: 'Previous pattern' }, '‹'), nextP = h('button', { class: 'tbtn pat-step', title: 'Next pattern' }, '›'), addP = h('button', { class: 'tbtn', title: 'New pattern' }, '＋');
   const stepPat = d => { const a = app.p.patterns, i = a.findIndex(p => p.id === app.p.cur); app.p.cur = a[(i + d + a.length) % a.length].id; app.touch('pattern'); };
   prevP.onclick = () => stepPat(-1); nextP.onclick = () => stepPat(1); addP.onclick = app.newPattern;
-  const master = knob({ hl: 'Master volume', min: 0, max: 1.2, def: 0.8, value: app.p.master, unit: '%', size: 28, onInput: v => { app.p.master = v; app.touch('param'); }, onCommit: () => app.commit('master') });
+  const master = knob({ hl: 'Master volume', min: 0, max: 1.2, def: 0.8, value: app.p.master, unit: '%', size: 28, menu: e => app.autoMenu({ t: 'master' }, e), onInput: v => { app.p.master = v; app.touch('param'); }, onCommit: () => app.commit('master') });
   const meter = h('canvas', { class: 'top-meter', width: 70, height: 26 });
   const octBox = numbox({ value: app.kbOct, min: 1, max: 8, title: 'Computer-keyboard octave', fmt: v => 'C' + v, onInput: v => { app.kbOct = v; } });
   const midiBtn = h('button', { class: 'btn sm', title: 'Use a USB/Bluetooth MIDI keyboard' }, 'MIDI'); midiBtn.onclick = () => initMidi(midiBtn);
@@ -302,6 +342,7 @@ async function boot() {
   app.views.piano = initPiano(app);
   app.views.mixer = initMixer(app);
   const pl = initPlugins(app); app.openChannel = pl.openChannel; app.openFx = pl.openFx;
+  initAutomation(app);
   for (const id of ['rack']) getWin(id)?.isOpen() && getWin(id).front();
   keys(); app.emit('wins'); app.emit('change', 'all');
   let lastT = '';

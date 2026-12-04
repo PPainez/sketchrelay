@@ -20,8 +20,8 @@ export function initMixer(app) {
     const name = h('div', { class: 'mx-name', title: used.length ? 'Channels: ' + used.join(', ') : 'Double-click to rename' }, s.name);
     name.ondblclick = async () => { const n = await askText('Track name', s.name); if (n) { s.name = n; app.commit('mixer'); } };
     const cv = h('canvas', { class: 'mx-meter', width: 14, height: 150 }); meters[i] = cv; holds[i] ||= [0, 0];
-    const fd = fader({ label: s.name + ' volume', min: 0, max: 1.58, def: 1, value: s.vol, unit: 'gain', curve: 'pow2', height: 150, onInput: v => { s.vol = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
-    const pan = knob({ hl: s.name + ' pan', min: -1, max: 1, def: 0, value: s.pan, unit: 'pan', size: 24, onInput: v => { s.pan = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
+    const fd = fader({ label: s.name + ' volume', min: 0, max: 1.58, def: 1, value: s.vol, unit: 'gain', curve: 'pow2', height: 150, menu: e => app.autoMenu({ t: 'mix', i, k: 'vol' }, e), onInput: v => { s.vol = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
+    const pan = knob({ hl: s.name + ' pan', min: -1, max: 1, def: 0, value: s.pan, unit: 'pan', size: 24, menu: e => app.autoMenu({ t: 'mix', i, k: 'pan' }, e), onInput: v => { s.pan = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
     const mute = h('button', { class: 'mx-btn' + (s.mute ? ' on' : ''), title: 'Mute' }, 'M'); mute.onclick = e => { e.stopPropagation(); s.mute = !s.mute; app.commit('mixer'); };
     const solo = h('button', { class: 'mx-btn solo' + (s.solo ? ' on' : ''), title: 'Solo' }, 'S'); solo.onclick = e => { e.stopPropagation(); s.solo = !s.solo; app.commit('mixer'); };
     const route = i === 0 ? h('div', { class: 'mx-route' }, 'OUT') : select([['→ M', 0], ...app.p.mixer.map((m, j) => [`→ ${j}`, j]).filter(([, j]) => j > 0 && j !== i)], s.route | 0, v => { s.route = +v; app.commit('mixer'); }, 'mx-route');

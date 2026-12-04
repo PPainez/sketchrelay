@@ -32,7 +32,7 @@ export function newProject(samples, demo = true) {
   const p = {
     v: 2, name: 'Untitled', bpm: 140, swing: 0, master: 0.8, mode: 'pat', songPos: 0, channels: [], patterns: [], cur: null, sel: null,
     playlist: { tracks: Array.from({ length: 24 }, (_, i) => ({ name: 'Track ' + (i + 1), mute: false })), clips: [] },
-    mixer: newMixer()
+    mixer: newMixer(), autos: []
   };
   const pat = newPattern(p); p.patterns.push(pat); p.cur = pat.id;
   const add = (sid, name, ins, extra = {}) => {
@@ -64,7 +64,7 @@ export function newProject(samples, demo = true) {
 // Fill in anything missing from older/foreign project files.
 export function normalizeProject(p) {
   p.v = 2; p.bpm ||= 140; p.swing ??= 0; p.master ??= 0.8; p.mode ||= 'pat'; p.songPos ||= 0;
-  p.channels ||= []; p.patterns ||= []; p.playlist ||= { tracks: [], clips: [] };
+  p.channels ||= []; p.patterns ||= []; p.autos ||= []; p.playlist ||= { tracks: [], clips: [] };
   while (p.playlist.tracks.length < 24) p.playlist.tracks.push({ name: 'Track ' + (p.playlist.tracks.length + 1), mute: false });
   p.mixer ||= newMixer();
   while (p.mixer.length <= NINSERTS) p.mixer.push({ name: 'Insert ' + p.mixer.length, vol: 1, pan: 0, mute: false, solo: false, route: 0, fx: Array(8).fill(null) });

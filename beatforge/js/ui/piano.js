@@ -1,15 +1,16 @@
 // piano.js — Piano roll: draw/move/resize/erase notes, rubber-band select, velocity lane, chords, ghost notes.
-import { h, select, fitCanvas, rrect, noteName, isBlack, clamp, hint } from '../util.js';
+import { h, select, fitCanvas, rrect, noteName, isBlack, clamp, hint, popup, NOTES } from '../util.js';
 import { win } from './windows.js';
 import { STEP, BEAT, BAR, patLen } from '../state.js';
 
 const SNAPS = [['Bar', BAR], ['Beat', BEAT], ['1/2 beat', 48], ['Step (1/4 beat)', STEP], ['1/2 step', 12], ['1/3 beat', 32], ['1/6 beat', 16], ['None', 1]];
 const CHORDS = { 'No chord': [0], Major: [0, 4, 7], Minor: [0, 3, 7], Dim: [0, 3, 6], Aug: [0, 4, 8], Sus2: [0, 2, 7], Sus4: [0, 5, 7], Maj7: [0, 4, 7, 11], Min7: [0, 3, 7, 10], Dom7: [0, 4, 7, 10], Min9: [0, 3, 7, 10, 14], Maj9: [0, 4, 7, 11, 14], Power: [0, 7, 12] };
 const KW = 58, RH = 22, VH = 70;
+const SCALES = { 'No scale': null, Major: [0, 2, 4, 5, 7, 9, 11], Minor: [0, 2, 3, 5, 7, 8, 10], 'Harmonic minor': [0, 2, 3, 5, 7, 8, 11], 'Pentatonic major': [0, 2, 4, 7, 9], 'Pentatonic minor': [0, 3, 5, 7, 10], Blues: [0, 3, 5, 6, 7, 10], Dorian: [0, 2, 3, 5, 7, 9, 10], Phrygian: [0, 1, 3, 5, 7, 8, 10], Lydian: [0, 2, 4, 6, 7, 9, 11], Mixolydian: [0, 2, 4, 5, 7, 9, 10] };
 
 export function initPiano(app) {
   const W = win('piano', 'Piano roll', { def: { x: 70, y: 50, w: 920, h: 500 }, open: false, minW: 420, minH: 240 });
-  const st = { ch: null, sx: 0, sy: 0, ppt: 0.75, rh: 14, snap: STEP, len: STEP, vel: 0.78, chord: 'No chord', tool: 'draw', sel: new Set(), mode: null, dirty: true, clip: null };
+  const st = { ch: null, sx: 0, sy: 0, ppt: 0.75, rh: 14, snap: STEP, len: STEP, vel: 0.78, chord: 'No chord', tool: 'draw', sel: new Set(), mode: null, dirty: true, clip: null, root: 0, scale: 'No scale' };
   const chSel = h('select', { class: 'sel sm' }); chSel.onchange = () => { st.ch = chSel.value; st.sel.clear(); app.p.sel = st.ch; app.touch('sel'); };
   chSel.addEventListener('keydown', e => e.stopPropagation());
   const snapSel = select(SNAPS.map(s => [s[0], s[1]]), STEP, v => { st.snap = +v; }, 'sm');
@@ -19,6 +20,9 @@ export function initPiano(app) {
   W.tools.append(h('span', { class: 'wlbl' }, 'Channel'), chSel, h('span', { class: 'wlbl' }, 'Snap'), snapSel, chordSel,
     tb('draw', '✎', 'Draw — click to add, drag to move, drag the right edge to resize, right-click to delete'), tb('erase', '⌫', 'Erase'), tb('select', '⬚', 'Select (or hold Ctrl)'),
     h('button', { class: 'tbtn', title: 'Quantize (Ctrl+Q)', onclick: () => quantize() }, 'Q'),
+    h('button', { class: 'tbtn tools', title: 'Note tools (legato, chop, arpeggiate, strum, flip…)', onclick: e => toolsMenu(e) }, 'Tools ▾'),
+    select(NOTES.map((n, i) => [n, i]), 0, v => { st.root = +v; dirty(); }, 'sm'),
+    select(Object.keys(SCALES), 'No scale', v => { st.scale = v; dirty(); }, 'sm'),
     h('button', { class: 'tbtn', title: 'Zoom out', onclick: () => zoom(0.8) }, '－'), h('button', { class: 'tbtn', title: 'Zoom in', onclick: () => zoom(1.25) }, '＋'));
   const cv = h('canvas', { class: 'pr-cv' }); W.body.append(cv); W.body.classList.add('cvwrap');
 
@@ -33,6 +37,8 @@ export function initPiano(app) {
   const snapR = t => Math.round(t / st.snap) * st.snap;
   const dims = () => { const r = cv.getBoundingClientRect(); return { w: r.width, H: r.height, GH: r.height - RH - VH, r }; };
   const dirty = () => { st.dirty = true; };
+  const inScale = k => { const sc = SCALES[st.scale]; return !sc || sc.includes(((k - st.root) % 12 + 12) % 12); };
+  const toScale = k => { if (!SCALES[st.scale]) return k; for (let d = 0; d < 12; d++) { if (inScale(k - d)) return k - d; if (inScale(k + d)) return k + d; } return k; };
 
   function refreshChannels() {
     chSel.replaceChildren(...app.p.channels.map(c => h('option', { value: c.id }, c.name)));
@@ -61,7 +67,8 @@ export function initPiano(app) {
     c.fillStyle = '#1b1f24'; c.fillRect(0, 0, w, H);
     c.save(); c.beginPath(); c.rect(KW, RH, w - KW, GH); c.clip();
     const kTop = clamp(127 - Math.floor(st.sy / st.rh), 0, 127), kBot = clamp(127 - Math.floor((st.sy + GH) / st.rh), 0, 127);
-    for (let k = kTop; k >= kBot; k--) { const y = gy(k); c.fillStyle = isBlack(k) ? '#1f242a' : '#272d34'; c.fillRect(KW, y, w - KW, st.rh); if (k % 12 === 0) { c.fillStyle = '#3d4550'; c.fillRect(KW, y + st.rh - 1, w - KW, 1); } }
+    const scOn = !!SCALES[st.scale];
+    for (let k = kTop; k >= kBot; k--) { const y = gy(k); c.fillStyle = scOn ? (inScale(k) ? (((k - st.root) % 12 + 12) % 12 === 0 ? '#2f3a33' : '#2a3036') : '#1a1d22') : isBlack(k) ? '#1f242a' : '#272d34'; c.fillRect(KW, y, w - KW, st.rh); if (k % 12 === 0) { c.fillStyle = '#3d4550'; c.fillRect(KW, y + st.rh - 1, w - KW, 1); } }
     const t0 = tickAt(KW), t1 = tickAt(w), gstep = st.ppt * STEP >= 7 ? STEP : st.ppt * BEAT >= 7 ? BEAT : BAR;
     for (let t = Math.floor(t0 / gstep) * gstep; t <= t1; t += gstep) { c.fillStyle = t % BAR === 0 ? '#58626e' : t % BEAT === 0 ? '#3a424c' : '#2c333b'; c.fillRect(Math.round(gx(t)), RH, 1, GH); }
     const L = patLen(p), xe = gx(L); if (xe < w) { c.fillStyle = 'rgba(0,0,0,.28)'; c.fillRect(Math.max(KW, xe), RH, w, GH); }
@@ -118,7 +125,7 @@ export function initPiano(app) {
       st.vel = n.v;
     } else {
       st.sel.clear(); const ts = Math.max(0, snapF(t));
-      const added = CHORDS[st.chord].map(iv => ({ t: ts, d: st.len, k: clamp(k + iv, 0, 127), v: st.vel }));
+      const kk = toScale(k), added = CHORDS[st.chord].map(iv => ({ t: ts, d: st.len, k: clamp(toScale(kk + iv), 0, 127), v: st.vel }));
       notes().push(...added); added.forEach(a => st.sel.add(a));
       added.forEach(a => app.engine.previewNote(st.ch, a.k, a.v, 0.2));
       drag = { mode: 'move', t0: ts, k0: k, n: added[0], orig: new Map(added.map(m => [m, { t: m.t, d: m.d, k: m.k }])), lastK: k, created: true };
@@ -134,7 +141,7 @@ export function initPiano(app) {
     if (drag.mode === 'select') { const b = { x: Math.min(drag.x0, x), y: Math.min(drag.y0, y), w: Math.abs(x - drag.x0), h: Math.abs(y - drag.y0) }; st.box = b; if (!drag.add) st.sel.clear(); for (const n of notes()) { const nx = gx(n.t), ny = gy(n.k); if (nx + n.d * st.ppt >= b.x && nx <= b.x + b.w && ny + st.rh >= b.y && ny <= b.y + b.h) st.sel.add(n); } dirty(); return; }
     const t = tickAt(x), k = keyAt(y);
     if (drag.mode === 'move') {
-      let dt = snapR(t - drag.t0); const dk = k - drag.k0;
+      let dt = snapR(t - drag.t0); let dk = k - drag.k0; if (SCALES[st.scale] && drag.n) { const o = drag.orig.get(drag.n); dk = toScale(o.k + dk) - o.k; }
       const minT = Math.min(...[...drag.orig.values()].map(o => o.t)); if (minT + dt < 0) dt = -minT;
       for (const [n, o] of drag.orig) { n.t = o.t + dt; n.k = clamp(o.k + dk, 0, 127); }
       if (drag.n.k !== drag.lastK) { drag.lastK = drag.n.k; app.engine.previewNote(st.ch, drag.n.k, drag.n.v, 0.15); }
@@ -160,6 +167,40 @@ export function initPiano(app) {
     if (any) { hint('Velocity ' + Math.round(v * 100) + '%'); st.vel = v; dirty(); app.emit('change', 'notes-live'); }
   }
   function del(list) { const a = notes(); for (const n of list) { const i = a.indexOf(n); if (i >= 0) a.splice(i, 1); st.sel.delete(n); } dirty(); app.emit('change', 'notes-live'); }
+  function target() { return st.sel.size ? [...st.sel] : notes(); }
+  function toolsMenu(e) {
+    const op = fn => () => { const a = target(); if (!a.length) return; fn(a); app.commit('notes'); };
+    popup(e.clientX, e.clientY, [
+      { title: st.sel.size ? `${st.sel.size} selected notes` : 'All notes in this channel' },
+      { label: 'Quantize start', key: 'Ctrl+Q', fn: op(a => a.forEach(n => { n.t = Math.max(0, snapR(n.t)); })) },
+      { label: 'Quantize start + length', fn: op(a => a.forEach(n => { n.t = Math.max(0, snapR(n.t)); n.d = Math.max(st.snap, snapR(n.d)); })) },
+      { label: 'Legato (stretch to next note)', fn: op(a => { const starts = [...new Set(a.map(n => n.t))].sort((x, y) => x - y); a.forEach(n => { const nx = starts.find(t => t > n.t); if (nx != null) n.d = nx - n.t; }); }) },
+      { label: 'Chop into snap-size pieces', fn: op(a => { const arr = notes(); for (const n of a) { if (n.d <= st.snap) continue; const i = arr.indexOf(n); const parts = []; for (let t = n.t; t < n.t + n.d; t += st.snap) parts.push({ ...n, t, d: Math.min(st.snap, n.t + n.d - t) }); arr.splice(i, 1, ...parts); st.sel.delete(n); } }) },
+      { label: 'Arpeggiate chords (up)', fn: op(a => arp(a, 'up')) },
+      { label: 'Arpeggiate chords (up-down)', fn: op(a => arp(a, 'updown')) },
+      { label: 'Strum chords', fn: op(a => { const g = groups(a); for (const ns of g) ns.sort((x, y) => x.k - y.k).forEach((n, i) => { n.t += i * 4; n.d = Math.max(6, n.d - i * 4); }); }) },
+      { label: 'Randomize velocity', fn: op(a => a.forEach(n => { n.v = clamp(n.v + (Math.random() - 0.5) * 0.35, 0.15, 1); })) },
+      { label: 'Humanize timing', fn: op(a => a.forEach(n => { n.t = Math.max(0, n.t + Math.round((Math.random() - 0.5) * 6)); })) },
+      { label: 'Flip horizontally', fn: op(a => { const s0 = Math.min(...a.map(n => n.t)), e0 = Math.max(...a.map(n => n.t + n.d)); a.forEach(n => { n.t = s0 + (e0 - (n.t + n.d)); }); }) },
+      { label: 'Flip vertically', fn: op(a => { const lo = Math.min(...a.map(n => n.k)), hi = Math.max(...a.map(n => n.k)); a.forEach(n => { n.k = lo + hi - n.k; }); }) },
+      { label: 'Transpose up an octave', fn: op(a => a.forEach(n => { n.k = clamp(n.k + 12, 0, 127); })) },
+      { label: 'Transpose down an octave', fn: op(a => a.forEach(n => { n.k = clamp(n.k - 12, 0, 127); })) },
+      SCALES[st.scale] ? { label: 'Snap notes to ' + NOTES[st.root] + ' ' + st.scale, fn: op(a => a.forEach(n => { n.k = toScale(n.k); })) } : null,
+      '-',
+      { label: 'Select all', key: 'Ctrl+A', fn: () => { notes().forEach(n => st.sel.add(n)); dirty(); } },
+      { label: 'Delete', key: 'Del', fn: () => { del(target()); app.commit('notes'); } }
+    ]);
+  }
+  function groups(a) { const m = new Map(); for (const n of a) { if (!m.has(n.t)) m.set(n.t, []); m.get(n.t).push(n); } return [...m.values()].filter(g => g.length > 1); }
+  function arp(a, mode) {
+    const arr = notes();
+    for (const g of groups(a)) {
+      const keys = g.map(n => n.k).sort((x, y) => x - y), seq = mode === 'updown' && keys.length > 2 ? [...keys, ...keys.slice(1, -1).reverse()] : keys;
+      const t0 = g[0].t, dur = Math.max(...g.map(n => n.d)), stp = st.snap > 1 ? st.snap : STEP, v = g[0].v;
+      for (const n of g) { arr.splice(arr.indexOf(n), 1); st.sel.delete(n); }
+      for (let t = t0, i = 0; t < t0 + dur; t += stp, i++) { const nn = { t, d: Math.min(stp, t0 + dur - t), k: seq[i % seq.length], v }; arr.push(nn); st.sel.add(nn); }
+    }
+  }
   function quantize() { const a = st.sel.size ? [...st.sel] : notes(); for (const n of a) n.t = Math.max(0, snapR(n.t)); app.commit('notes'); }
   cv.addEventListener('wheel', e => {
     e.preventDefault(); const { r } = dims();

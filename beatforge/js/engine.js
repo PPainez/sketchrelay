@@ -2,6 +2,7 @@
 import { FX_DEFS } from './fx.js';
 import { createInstrument } from './instruments.js';
 import { PPQ, BEAT, BAR, patLen, songLen, getPat, collectEvents, swingOff } from './state.js';
+import { scheduleAuto } from './automation.js';
 
 let workletCode = null;
 export async function loadWorklet(ctx) {
@@ -12,7 +13,7 @@ export async function loadWorklet(ctx) {
   const url = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }));
   try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
 }
-const sp = (g, param, v) => { if (g.offline) param.value = v; else param.setTargetAtTime(v, g.ctx.currentTime, 0.015); };
+const sp = (g, param, v) => { if (g.autoSet?.has(param)) return; if (g.offline) param.value = v; else param.setTargetAtTime(v, g.ctx.currentTime, 0.015); };
 
 class Slot {
   constructor(g, st) {
@@ -106,11 +107,11 @@ export class Graph {
       this.out = ctx.createChannelSplitter(2); this.oL = ctx.createAnalyser(); this.oR = ctx.createAnalyser(); this.oL.fftSize = this.oR.fftSize = 512;
       this.limiter.connect(this.out); this.out.connect(this.oL, 0); this.out.connect(this.oR, 1);
     }
-    this.strips = []; this.chans = new Map(); this.bpm = project.bpm;
+    this.strips = []; this.chans = new Map(); this.bpm = project.bpm; this.autoSet = new Set();
     this.reconcile(project);
   }
   reconcile(p) {
-    this.env.bpm = p.bpm; sp(this, this.masterOut.gain, p.master);
+    this.env.bpm = p.bpm; if (this._master !== p.master) { sp(this, this.masterOut.gain, p.master); this._master = p.master; }
     while (this.strips.length < p.mixer.length) this.strips.push(new Strip(this, this.strips.length));
     // inserts that feed a soloed insert stay audible
     const solo = p.mixer.some((s, i) => i > 0 && s.solo); this.soloFeeds = new Set();
@@ -130,6 +131,14 @@ export class Graph {
       if (!c) { c = new Chan(this, ch); this.chans.set(ch.id, c); } else c.apply(ch);
     }
     for (const [id, c] of this.chans) if (!ids.has(id)) { c.dispose(); this.chans.delete(id); }
+  }
+  // After automation playback: drop scheduled automation and return every control to its knob value.
+  releaseAuto(p) {
+    if (!this.autoSet?.size) return; const now = this.ctx.currentTime;
+    for (const prm of this.autoSet) { try { prm.cancelScheduledValues(now); } catch { /* */ } }
+    this.autoSet.clear(); this._master = null;
+    for (const c of this.chans.values()) c.last = {}; for (const st of this.strips) st.last = {};
+    this.reconcile(p);
   }
   // Re-lock tempo-synced effect LFOs to the beat grid (called when playback starts).
   resync() { for (const st of this.strips) for (const sl of st.slots) sl?.fx.onTempo?.(); }
@@ -167,6 +176,7 @@ export class Engine {
     if (!this.playing) { this.app.emit('transport'); return; }
     clearInterval(this.timer); this.playing = false;
     for (const c of this.graph.chans.values()) c.inst.panic?.();
+    this.graph.releaseAuto(this.app.p);
     this.app.emit('transport');
   }
   toggle() { this.playing ? this.stop() : this.play(); }
@@ -181,6 +191,7 @@ export class Engine {
     while (s < b) {
       const li = Math.floor(s / L), e = Math.min(b, (li + 1) * L), off = li * L;
       for (const ev of collectEvents(p, p.mode, p.cur, s - off, e - off, this.first && s === a)) this.fire(ev, ev.tick + off);
+      if (p.mode === 'song') scheduleAuto(this.graph, p, s - off, e - off, t => this.timeOf(t + off), this.first && s === a, this.graph.autoSet);
       if (this.metro) for (let t = Math.ceil(s / BEAT) * BEAT; t < e; t += BEAT) this.click(this.timeOf(t), (t - off) % BAR === 0);
       s = e;
     }
@@ -225,6 +236,13 @@ export class Engine {
     const info = this.pvInfo = { id, t0, off, dur: s.buffer.duration, loop };
     src.onended = () => { if (this.pvInfo === info) this.pvInfo = null; };
   }
+  // Loop a region of a sample (Loop Slicer preview).
+  previewRegion(id, a, b) {
+    this.stopPreview(); const s = this.app.samples.get(id); if (!s?.buffer) return;
+    if (this.ctx.state !== 'running') this.ctx.resume();
+    const src = this.ctx.createBufferSource(); src.buffer = s.buffer; src.loop = true; src.loopStart = a; src.loopEnd = b; src.connect(this.pvg);
+    const t0 = this.ctx.currentTime + 0.01; src.start(t0, a); this.prev = src; this.pvInfo = { id, t0, off: a, dur: b - a, loop: true, region: [a, b] };
+  }
   // Audition an instrument preset without adding a channel.
   previewInstrument(type, params, notes, len = 1.2) {
     this.stopPreview(); if (this.ctx.state !== 'running') this.ctx.resume();
@@ -261,6 +279,7 @@ export async function renderProject(app, { mode = 'song', loops = 4, tail = 3 } 
     arr.push({ type: 'on', time: (e.tick + swingOff(p, e.tick)) * spt, note: e.key + (ch.pitch || 0), vel: e.vel, dur: e.dur * spt, id: 'r' + (n++) });
   }
   const g = new Graph(oc, p, app.samples, { offline: true, pre });
+  if (mode === 'song') { scheduleAuto(g, p, 0, L, t => t * spt, false, g.autoSet); }
   for (const e of evs) {
     const c = g.chans.get(e.ch); if (!c || synth(c.type)) continue;
     const t = (e.tick + swingOff(p, e.tick)) * spt;

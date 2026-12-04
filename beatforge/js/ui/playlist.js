@@ -1,5 +1,7 @@
 // playlist.js — arrangement timeline: pattern clips + audio clips across tracks.
-import { h, select, fitCanvas, rrect, drawWave, dragData, hasFiles, askText, hint, clamp, uid } from '../util.js';
+import { h, select, fitCanvas, rrect, drawWave, dragData, hasFiles, askText, hint, clamp, uid, popup, toast } from '../util.js';
+import { autoValue, autoLen } from '../automation.js';
+import { COLORS } from '../state.js';
 import { win } from './windows.js';
 import { STEP, BEAT, BAR, patLen, getPat } from '../state.js';
 
@@ -22,9 +24,10 @@ export function initPlaylist(app) {
   function refreshSrc() {
     const opts = app.p.patterns.map(p => h('option', { value: 'pattern:' + p.id }, '▦ ' + p.name));
     for (const c of app.p.channels) if (c.type === 'audioclip') opts.push(h('option', { value: 'audio:' + c.id }, '♪ ' + c.name));
+    for (const a of app.p.autos) opts.push(h('option', { value: 'auto:' + a.id }, '〰 ' + a.name));
     srcSel.replaceChildren(...opts);
     if (!st.src || st.src.kind === 'pattern') st.src = { kind: 'pattern', ref: app.p.cur };
-    if (st.src.kind === 'audio' && !app.chan(st.src.ref)) st.src = { kind: 'pattern', ref: app.p.cur };
+    if ((st.src.kind === 'audio' && !app.chan(st.src.ref)) || (st.src.kind === 'auto' && !app.p.autos.some(a => a.id === st.src.ref))) st.src = { kind: 'pattern', ref: app.p.cur };
     srcSel.value = st.src.kind + ':' + st.src.ref;
   }
   function renderHeads() {
@@ -38,7 +41,7 @@ export function initPlaylist(app) {
   const x2t = x => (x + st.sx) / st.ppt, t2x = t => t * st.ppt - st.sx;
   const y2tr = y => Math.floor((y - RH + st.sy) / st.th), tr2y = tr => RH + tr * st.th - st.sy;
   function zoom(f, cx) { const r = cv.getBoundingClientRect(); cx ??= r.width / 2; const t = x2t(cx); st.ppt = clamp(st.ppt * f, 0.02, 2); st.sx = Math.max(0, t * st.ppt - cx); dirty(); }
-  function clipLabel(c) { if (c.kind === 'pattern') return getPat(app.p, c.ref)?.name || '?'; return app.chan(c.ref)?.name || 'Audio'; }
+  function clipLabel(c) { if (c.kind === 'pattern') return getPat(app.p, c.ref)?.name || '?'; if (c.kind === 'auto') return '〰 ' + (app.p.autos.find(a => a.id === c.ref)?.name || 'Automation'); return app.chan(c.ref)?.name || 'Audio'; }
   function hitClip(x, y) {
     const tr = y2tr(y), t = x2t(x);
     for (let i = app.p.playlist.clips.length - 1; i >= 0; i--) { const c = app.p.playlist.clips[i]; if (c.track === tr && t >= c.start && t <= c.start + c.len) return c; }
@@ -46,7 +49,7 @@ export function initPlaylist(app) {
   }
   function audioLenTicks(chId) { const c = app.chan(chId), s = c && app.samples.get(c.sampleId); if (!s) return BAR; return Math.max(STEP, Math.round(s.buffer.duration / app.engine.spt())); }
   function newClip(src, track, start) {
-    const len = src.kind === 'pattern' ? patLen(getPat(app.p, src.ref)) : audioLenTicks(src.ref);
+    const len = src.kind === 'pattern' ? patLen(getPat(app.p, src.ref)) : src.kind === 'auto' ? Math.ceil(autoLen(app.p.autos.find(a => a.id === src.ref)) / BAR) * BAR : audioLenTicks(src.ref);
     const c = { id: uid(), kind: src.kind, ref: src.ref, track, start, len, off: 0 }; app.p.playlist.clips.push(c); return c;
   }
 
@@ -62,12 +65,13 @@ export function initPlaylist(app) {
       const x = t2x(cl.start), y = tr2y(cl.track), cw = cl.len * st.ppt; if (x > w || x + cw < 0 || y > H || y + st.th < RH) continue;
       const muted = tracks[cl.track]?.mute, sel = st.sel.has(cl);
       const pat = cl.kind === 'pattern' ? getPat(app.p, cl.ref) : null, ch = cl.kind === 'audio' ? app.chan(cl.ref) : null;
-      const col = pat ? pat.color : '#3d8aa3';
+      const au = cl.kind === 'auto' ? app.p.autos.find(a => a.id === cl.ref) : null;
+      const col = pat ? pat.color : au ? '#a77bf3' : '#3d8aa3';
       c.globalAlpha = muted ? 0.35 : 1;
       c.fillStyle = col + '55'; rrect(c, x + 1, y + 2, Math.max(4, cw - 2), st.th - 4, 4); c.fill();
       c.strokeStyle = sel ? '#ffffff' : col; c.lineWidth = sel ? 2 : 1; c.stroke();
       c.fillStyle = col; c.fillRect(x + 1, y + 2, Math.max(4, cw - 2), 13);
-      c.fillStyle = '#0e1114'; c.font = '600 10px system-ui'; c.fillText(clipLabel(cl), x + 5, y + 12, Math.max(10, cw - 10));
+      c.fillStyle = '#0e1114'; c.font = '600 10px system-ui'; c.fillText('▾ ' + clipLabel(cl), x + 4, y + 12, Math.max(10, cw - 8));
       const iy = y + 16, ih = st.th - 20;
       if (pat && ih > 4) {
         const PL = patLen(pat); let lo = 127, hi = 0, any = false;
@@ -77,6 +81,10 @@ export function initPlaylist(app) {
           for (let r = Math.floor((cl.off || 0) / PL) * PL - (cl.off || 0); r < cl.len; r += PL)
             for (const id in pat.notes) for (const n of pat.notes[id]) { const tt = r + n.t; if (tt < 0 || tt >= cl.len) continue; c.fillRect(x + tt * st.ppt, iy + (hi - n.k) * rh, Math.max(1.5, n.d * st.ppt - 1), Math.max(1.5, rh - 0.5)); }
         }
+      } else if (au && ih > 4) {
+        c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 1.5; c.beginPath();
+        for (let i = 0; i <= cw; i += 2) { const v = autoValue(au.pts, (i / st.ppt) + (cl.off || 0)); const yy = iy + (1 - v) * ih; i ? c.lineTo(x + i, yy) : c.moveTo(x + i, yy); }
+        c.stroke();
       } else if (ch && ih > 4) {
         const s = app.samples.get(ch.sampleId);
         if (s) { const spt = app.engine.spt(), dur = s.buffer.duration, f0 = (cl.off * spt) / dur, f1 = ((cl.off + cl.len) * spt) / dur; drawWave(c, s.buffer, x + 1, iy, Math.max(1, Math.min(cw - 2, (Math.min(1, f1) - f0) / (f1 - f0) * cw)), ih, 'rgba(255,255,255,.75)', f0, Math.min(1, f1)); }
@@ -102,6 +110,7 @@ export function initPlaylist(app) {
     const cl = hitClip(x, y), tr = clamp(y2tr(y), 0, app.p.playlist.tracks.length - 1), t = x2t(x);
     if (e.button === 2) { drag = { mode: 'erase' }; if (cl) del([cl]); return; }
     if (e.ctrlKey || e.metaKey) { drag = { mode: 'select', x0: x, y0: y }; if (!e.shiftKey) st.sel.clear(); return; }
+    if (cl && x < t2x(cl.start) + 16 && y < tr2y(cl.track) + 16 && e.button === 0) { clipMenu(cl, e); return; }
     if (cl) {
       if (!st.sel.has(cl)) { st.sel.clear(); st.sel.add(cl); }
       st.src = { kind: cl.kind, ref: cl.ref }; if (cl.kind === 'pattern' && app.p.cur !== cl.ref) { app.p.cur = cl.ref; app.touch('pattern'); } refreshSrc();
@@ -117,7 +126,7 @@ export function initPlaylist(app) {
     }
     dirty();
   });
-  cv.addEventListener('dblclick', e => { const r = cv.getBoundingClientRect(), cl = hitClip(e.clientX - r.left, e.clientY - r.top); if (cl?.kind === 'pattern') app.showWin('rack'); else if (cl) app.openChannel(cl.ref); });
+  cv.addEventListener('dblclick', e => { const r = cv.getBoundingClientRect(), cl = hitClip(e.clientX - r.left, e.clientY - r.top); if (cl?.kind === 'pattern') app.showWin('rack'); else if (cl?.kind === 'auto') app.openAutomation(cl.ref); else if (cl) app.openChannel(cl.ref); });
   cv.addEventListener('pointermove', e => {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (!drag) { const cl = y > RH ? hitClip(x, y) : null; cv.style.cursor = cl && x > t2x(cl.start + cl.len) - 7 ? 'ew-resize' : cl && x < t2x(cl.start) + 6 ? 'w-resize' : cl ? 'move' : 'default'; if (cl) hint(clipLabel(cl) + ' — drag to move, Shift-drag to copy, edges to resize, right-click to delete'); return; }
@@ -138,6 +147,28 @@ export function initPlaylist(app) {
   });
   const up = () => { if (!drag) return; if (drag.mode !== 'select') app.commit(drag.mode === 'pos' ? 'songpos' : 'playlist'); drag = null; st.box = null; dirty(); };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  function clipMenu(cl, e) {
+    const pat = cl.kind === 'pattern' ? getPat(app.p, cl.ref) : null, au = cl.kind === 'auto' ? app.p.autos.find(a => a.id === cl.ref) : null;
+    popup(e.clientX, e.clientY, [
+      { title: clipLabel(cl) },
+      pat ? { label: 'Open in channel rack', fn: () => { app.p.cur = pat.id; app.touch('pattern'); app.showWin('rack'); } } : null,
+      pat ? { label: 'Rename pattern…', fn: async () => { const n = await askText('Pattern name', pat.name); if (n) { pat.name = n; app.commit('patterns'); } } } : null,
+      pat ? { label: 'Next color', fn: () => { pat.color = COLORS[(COLORS.indexOf(pat.color) + 1) % COLORS.length]; app.commit('patterns'); } } : null,
+      au ? { label: 'Edit automation…', fn: () => app.openAutomation(au.id) } : null,
+      cl.kind === 'audio' ? { label: 'Open audio channel', fn: () => app.openChannel(cl.ref) } : null,
+      cl.kind !== 'audio' ? { label: 'Make unique', fn: () => makeUnique(cl) } : null,
+      { label: 'Split at middle', fn: () => { const half = Math.max(STEP, Math.round(cl.len / 2 / BEAT) * BEAT); if (half >= cl.len) return; app.p.playlist.clips.push({ ...cl, id: uid(), start: cl.start + half, len: cl.len - half, off: (cl.off || 0) + half }); cl.len = half; app.commit('playlist'); } },
+      { label: 'Duplicate after', fn: () => { app.p.playlist.clips.push({ ...cl, id: uid(), start: cl.start + cl.len }); app.commit('playlist'); } },
+      '-', { label: 'Delete', fn: () => { del([cl]); app.commit('playlist'); } }
+    ]);
+  }
+  function makeUnique(cl) {
+    if (cl.kind === 'pattern') {
+      const src = getPat(app.p, cl.ref); if (!src) return; const np = JSON.parse(JSON.stringify(src)); np.id = uid(); let n = 2; while (app.p.patterns.some(x => x.name === src.name + ' #' + n)) n++; np.name = src.name + ' #' + n;
+      app.p.patterns.push(np); cl.ref = np.id; app.p.cur = np.id; toast('Now editing ' + np.name);
+    } else if (cl.kind === 'auto') { const a = app.p.autos.find(x => x.id === cl.ref); if (!a) return; const na = JSON.parse(JSON.stringify(a)); na.id = uid(); na.name = a.name + ' #2'; app.p.autos.push(na); cl.ref = na.id; }
+    app.commit('playlist');
+  }
   function setPos(x) { app.p.songPos = Math.max(0, Math.round(x2t(x) / BEAT) * BEAT); dirty(); if (app.engine.playing && app.p.mode === 'song') app.engine.restart(); }
   function del(list) { const a = app.p.playlist.clips; for (const c of list) { const i = a.indexOf(c); if (i >= 0) a.splice(i, 1); st.sel.delete(c); } dirty(); }
   cv.addEventListener('wheel', e => {

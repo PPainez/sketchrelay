@@ -195,7 +195,7 @@ class Wavecraft extends BaseSynth {
 }
 
 /* ======================= ZENITH ======================= */
-const ZK = ['on', 'wave', 'oct', 'semi', 'fine', 'lvl', 'pan', 'pw', 'ssd', 'fmr', 'fmi', 'fmd', 'ft', 'fc', 'fq', 'fk', 'fe', 'fa', 'fd', 'fs', 'fr', 'aa', 'ad', 'as', 'ar', 'vs'];
+const ZK = ['pe', 'pd', 'on', 'wave', 'oct', 'semi', 'fine', 'lvl', 'pan', 'pw', 'ssd', 'fmr', 'fmi', 'fmd', 'ft', 'fc', 'fq', 'fk', 'fe', 'fa', 'fd', 'fs', 'fr', 'aa', 'ad', 'as', 'ar', 'vs'];
 const SS = [-1, -0.66, -0.33, 0, 0.33, 0.66, 1];
 function blep(t, dt) { if (t < dt) { t /= dt; return t + t - t * t - 1; } if (t > 1 - dt) { t = (t - 1) / dt; return t * t + t + t + 1; } return 0; }
 
@@ -211,6 +211,7 @@ class Zenith extends BaseSynth {
       o.ratio = Math.pow(2, (o.oct | 0) + (o.semi | 0) / 12 + (o.fine || 0) / 1200);
       o.idc = Math.exp(-1 / (Math.max(0.01, o.fmd || 0.5) * SR));
       o.ssr = Float64Array.from(SS, x => Math.pow(2, x * (o.ssd ?? 0.4) * 0.5 / 12));
+      o.pdc = Math.exp(-32 / (Math.max(0.002, o.pd || 0.05) * SR));
       this.parts.push(o);
     }
   }
@@ -218,13 +219,13 @@ class Zenith extends BaseSynth {
     const p = this.p, f = mtof(e.note);
     if (p.mono) {
       const v = this.vs.find(v => !v.rel);
-      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (!(p.porta > 0)) v.f = f; for (const s of v.ps) { s.ae.st = 0; s.fe.st = 0; s.ie = 1; } this.lastF = f; return; }
+      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (!(p.porta > 0)) v.f = f; for (const s of v.ps) { s.ae.st = 0; s.fe.st = 0; s.ie = 1; s.pv = 1; } this.lastF = f; return; }
     }
     const poly = p.mono ? 1 : 12; let act = 0; for (const v of this.vs) if (!v.rel) act++;
     if (act >= poly) for (const v of this.vs) if (!v.rel) { v.rel = true; v.fast = true; this.release(v); break; }
     if (this.vs.length > 40) this.vs.shift();
     const v = { id: e.id, note: e.note, vel: e.vel, f: (p.porta > 0 && this.lastF) ? this.lastF : f, tf: f, rel: false, fast: false, ps: [] };
-    for (let i = 0; i < 4; i++) v.ps.push({ ph: 0, ph2: 0, ss: Float64Array.from(SS, () => Math.random()), fs: new Float64Array(4), fe: { st: 0, v: 0 }, ae: { st: 0, v: 0 }, ie: 1, fc: { a1: 0, a2: 0, a3: 0, k: 2 } });
+    for (let i = 0; i < 4; i++) v.ps.push({ ph: 0, ph2: 0, ss: Float64Array.from(SS, () => Math.random()), fs: new Float64Array(4), fe: { st: 0, v: 0 }, ae: { st: 0, v: 0 }, ie: 1, pv: 1, fc: { a1: 0, a2: 0, a3: 0, k: 2 } });
     this.lastF = f; this.vs.push(v);
   }
   release(v) { for (const s of v.ps) { s.ae.st = 3; s.fe.st = 3; } }
@@ -248,7 +249,8 @@ class Zenith extends BaseSynth {
     const lv = (p.lvl ?? 0.8) * 0.28 * trem;
     for (let j = 0; j < 4; j++) {
       const P = this.parts[j]; if (!P.on) continue; const s = v.ps[j]; if (s.ae.st === 4) continue;
-      const inc = Math.min(0.45, v.f * P.ratio * Math.pow(2, vib / 12) / SR), wave = P.wave | 0;
+      const pe = P.pe ? P.pe * s.pv : 0; s.pv *= P.pdc;
+      const inc = Math.min(0.45, v.f * P.ratio * Math.pow(2, (vib + pe) / 12) / SR), wave = P.wave | 0;
       svfSet(s.fc, (P.fc || 8000) * Math.pow(2, ((P.fe || 0) * s.fe.v + (P.fk || 0) * (v.note - 60) + cm) / 12), P.fq || 0);
       const ft = P.ft | 0, vs = P.vs ?? 0.6, g = lv * (P.lvl ?? 0.8) * (1 - vs + vs * v.vel);
       const ac = v.fast ? FAST : P.ac, fcE = P.fc1, as = P.as ?? 1, fsus = P.fs ?? 0;

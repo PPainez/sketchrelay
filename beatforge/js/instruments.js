@@ -1,6 +1,7 @@
 // instruments.js — instrument engines (Sampler, Audio Clip, Wavecraft, Zenith) + presets.
 import { FX_DEFS } from './fx.js';
 import { reverseBuffer } from './fx.js';
+import { SlicerInst, SLICER_DEF } from './slicer.js';
 
 export const SAMPLER_DEF = { root: 60, keytrack: 1, oneshot: 1, reverse: 0, start: 0, semi: 0, fine: 0, attack: 0.001, decay: 0, sustain: 1, release: 0.04, cutoff: 20000, res: 0.7, gain: 1, choke: 0 };
 
@@ -52,11 +53,23 @@ export const WC_PRESETS = [
   { name: 'Riser FX', p: { A_tab: 5, A_pos: 0, E2_a: 4, E2_s: 1, E2_wt: 1, E2_pitch: 12, N_lvl: 0.3, F_cut: 1000, F_env: 0.8, E1_a: 1.5, E1_r: 0.6 } },
   { name: 'Wavefold Bass', p: { A_tab: 8, A_pos: 0.2, E2_wt: 0.6, E2_d: 0.25, E2_s: 0.1, S_on: 1, S_lvl: 0.5, F_cut: 4000, V_mono: 1 } },
   { name: 'Formant Lead', p: { A_tab: 2, A_pos: 0.5, A_uni: 3, A_det: 0.2, E2_wt: -0.5, E2_d: 0.6, E2_s: 0.3, F_cut: 7000, V_mono: 1, V_glide: 0.05 } },
-  { name: 'Organ Perc', p: { A_tab: 6, A_pos: 0.55, B_on: 1, B_tab: 6, B_pos: 1, B_oct: 1, B_lvl: 0.4, E1_a: 0.003, E1_d: 0.25, E1_s: 0.7, E1_r: 0.08, L_dest: 3, L_amt: 0.06, L_rate: 6.5 } }
+  { name: 'Organ Perc', p: { A_tab: 6, A_pos: 0.55, B_on: 1, B_tab: 6, B_pos: 1, B_oct: 1, B_lvl: 0.4, E1_a: 0.003, E1_d: 0.25, E1_s: 0.7, E1_r: 0.08, L_dest: 3, L_amt: 0.06, L_rate: 6.5 } },
+  { name: 'Bouncy Pluck', p: { A_pos: 0.66, A_uni: 3, A_det: 0.18, F_cut: 700, F_env: 0.75, F_res: 0.25, E2_a: 0.001, E2_d: 0.14, E2_s: 0, E2_pitch: 12, E1_a: 0.001, E1_d: 0.32, E1_s: 0, E1_r: 0.12 } },
+  { name: 'Bouncy Bass', p: { A_pos: 0.66, S_on: 1, S_lvl: 0.6, F_type: 1, F_cut: 380, F_env: 0.7, F_res: 0.35, E2_a: 0.001, E2_d: 0.12, E2_s: 0, E2_pitch: 5, E1_a: 0.002, E1_d: 0.35, E1_s: 0.25, E1_r: 0.06, V_mono: 1, V_glide: 0.04 } },
+  { name: 'Bouncy 808', p: { A_pos: 0.03, A_lvl: 1, F_cut: 4000, F_drive: 0.4, E2_a: 0.001, E2_d: 0.045, E2_s: 0, E2_pitch: 12, E1_a: 0.002, E1_d: 0.9, E1_s: 0, E1_r: 0.2, V_mono: 1, V_glide: 0.07 } },
+  { name: 'Bouncy Bell', p: { A_pos: 0, B_on: 1, B_tab: 6, B_pos: 0.95, B_oct: 2, B_lvl: 0.35, E2_a: 0.001, E2_d: 0.025, E2_s: 0, E2_pitch: 12, E1_a: 0.001, E1_d: 0.6, E1_s: 0, E1_r: 0.4, F_cut: 10000 } },
+  { name: 'Bouncy Keys', p: { A_tab: 7, A_pos: 0.3, B_on: 1, B_tab: 0, B_pos: 0, B_oct: 1, B_lvl: 0.3, F_cut: 1500, F_env: 0.6, E2_a: 0.001, E2_d: 0.18, E2_s: 0, E2_pitch: 7, E1_a: 0.001, E1_d: 0.5, E1_s: 0.1, E1_r: 0.2 } },
+  { name: 'Bouncy Lead', p: { A_pos: 0.66, A_uni: 3, A_det: 0.2, F_cut: 5000, L_dest: 4, L_amt: 0.65, L_sync: 5, L_shape: 2, E1_a: 0.003, E1_r: 0.15, V_mono: 1, V_glide: 0.05 } },
+  { name: 'Bouncy Chord Stab', p: { A_pos: 0.66, A_uni: 6, A_det: 0.3, A_wid: 1, F_type: 1, F_cut: 900, F_env: 0.7, F_res: 0.15, E2_a: 0.001, E2_d: 0.15, E2_s: 0, E2_pitch: 3, E1_a: 0.001, E1_d: 0.28, E1_s: 0, E1_r: 0.12 } },
+  { name: 'Rubber Bounce', p: { A_tab: 8, A_pos: 0.2, E2_wt: 0.7, E2_a: 0.001, E2_d: 0.12, E2_s: 0, E2_pitch: 9, S_on: 1, S_lvl: 0.4, F_cut: 5000, E1_a: 0.001, E1_d: 0.4, E1_s: 0.2, E1_r: 0.08, V_mono: 1, V_glide: 0.05 } },
+  { name: 'Boing', p: { A_pos: 0, E2_a: 0.001, E2_d: 0.12, E2_s: 0, E2_pitch: 24, L_dest: 3, L_amt: 0.35, L_rate: 9, E1_a: 0.001, E1_d: 0.45, E1_s: 0, E1_r: 0.2, F_cut: 9000 } },
+  { name: 'Bouncy Marimba', p: { A_pos: 0.12, B_on: 1, B_tab: 0, B_pos: 0, B_oct: 2, B_lvl: 0.25, E2_a: 0.001, E2_d: 0.012, E2_s: 0, E2_pitch: 12, E1_a: 0.001, E1_d: 0.26, E1_s: 0, E1_r: 0.15, F_cut: 8000 } },
+  { name: 'Bouncy Arp', p: { A_tab: 1, A_pos: 0.35, A_uni: 2, A_det: 0.1, F_cut: 1200, F_env: 0.6, E2_a: 0.001, E2_d: 0.08, E2_s: 0, E2_pitch: 12, E1_a: 0.001, E1_d: 0.18, E1_s: 0, E1_r: 0.08 } },
+  { name: 'Jelly Sub', p: { A_pos: 0, S_on: 0, F_on: 0, E2_a: 0.001, E2_d: 0.06, E2_s: 0, E2_pitch: 7, E1_a: 0.003, E1_d: 0.5, E1_s: 0.4, E1_r: 0.08, V_mono: 1, V_glide: 0.06 } }
 ];
 
 /* ---- Zenith: 4-partial tones ---- */
-const ZP = { on: 0, wave: 0, oct: 0, semi: 0, fine: 0, lvl: 0.8, pan: 0, pw: 0.5, ssd: 0.4, fmr: 1, fmi: 2, fmd: 0.5, ft: 0, fc: 8000, fq: 0.1, fk: 0, fe: 0, fa: 0.003, fd: 0.4, fs: 0, fr: 0.3, aa: 0.003, ad: 0.3, as: 1, ar: 0.25, vs: 0.6 };
+const ZP = { pe: 0, pd: 0.05, on: 0, wave: 0, oct: 0, semi: 0, fine: 0, lvl: 0.8, pan: 0, pw: 0.5, ssd: 0.4, fmr: 1, fmi: 2, fmd: 0.5, ft: 0, fc: 8000, fq: 0.1, fk: 0, fe: 0, fa: 0.003, fd: 0.4, fs: 0, fr: 0.3, aa: 0.003, ad: 0.3, as: 1, ar: 0.25, vs: 0.6 };
 const ZC = { porta: 0, mono: 0, lfoR: 5, lfoP: 0, lfoC: 0, lfoA: 0, lvl: 0.8, chorus: 0 };
 export const ZEN_WAVES = ['Saw', 'Square', 'Pulse', 'Triangle', 'Sine', 'Super Saw', 'FM', 'Noise'];
 const T = (cat, name, c, p) => ({ cat, name, c, p });
@@ -119,7 +132,19 @@ export const ZEN_TONES = [
   T('Pad', 'PWM Pad', { chorus: 0.6, lfoR: 0.3, lfoC: 3 }, [{ wave: 2, pw: 0.3, fc: 2200, aa: 0.6, as: 0.85, ar: 1.8 }, { wave: 2, pw: 0.7, fine: 8, fc: 2200, aa: 0.6, ar: 1.8 }]),
   T('Pad', 'Lo-Fi Pad', { chorus: 0.8, lfoP: 0.08, lfoR: 0.6 }, [{ wave: 3, ft: 0, fc: 1400, aa: 0.9, as: 0.8, ar: 2 }, { wave: 6, fmr: 2, fmi: 0.6, fmd: 3, lvl: 0.4, aa: 1, ar: 2 }]),
   T('FX', 'Wind', { lfoC: 24, lfoR: 0.25 }, [{ wave: 7, ft: 3, fc: 900, fq: 0.7, aa: 1, ar: 2 }]),
-  T('FX', 'Alarm', { lfoP: 1, lfoR: 4 }, [{ wave: 1, fc: 4000, ar: 0.1 }])
+  T('FX', 'Alarm', { lfoP: 1, lfoR: 4 }, [{ wave: 1, fc: 4000, ar: 0.1 }]),
+  T('Bouncy', 'Bouncy Pluck', {}, [{ wave: 0, pe: 12, pd: 0.03, ft: 1, fc: 900, fq: 0.25, fe: 30, fd: 0.12, fs: 0, ad: 0.3, as: 0, ar: 0.12 }, { wave: 1, oct: 1, lvl: 0.25, pe: 12, pd: 0.03, ad: 0.2, as: 0 }]),
+  T('Bouncy', 'Bouncy Bass', { mono: 1, porta: 0.04 }, [{ wave: 1, pe: 7, pd: 0.04, ft: 1, fc: 420, fq: 0.4, fe: 30, fd: 0.12, fs: 0.1, ad: 0.35, as: 0.3, ar: 0.06 }, { wave: 4, oct: -1, lvl: 0.55, pe: 7, pd: 0.04 }]),
+  T('Bouncy', 'Bouncy 808', { mono: 1, porta: 0.07 }, [{ wave: 4, pe: 12, pd: 0.05, ad: 1, as: 0, ar: 0.2 }, { wave: 3, lvl: 0.2, pe: 12, pd: 0.05, ad: 0.6, as: 0 }]),
+  T('Bouncy', 'Bouncy Bell', {}, [{ wave: 6, fmr: 3.5, fmi: 2, fmd: 0.4, pe: 12, pd: 0.02, ad: 0.9, as: 0, ar: 0.5 }, { wave: 4, oct: 1, lvl: 0.35, pe: 12, pd: 0.02, ad: 0.5, as: 0 }]),
+  T('Bouncy', 'Bouncy Marimba', {}, [{ wave: 6, fmr: 4, fmi: 1.1, fmd: 0.07, pe: 12, pd: 0.012, ad: 0.35, as: 0, ar: 0.15 }, { wave: 4, lvl: 0.6, pe: 12, pd: 0.012, ad: 0.4, as: 0 }]),
+  T('Bouncy', 'Bouncy Keys', { chorus: 0.3 }, [{ wave: 6, fmr: 1, fmi: 1.6, fmd: 0.3, pe: 7, pd: 0.03, ad: 0.6, as: 0.1, ar: 0.2 }, { wave: 2, pw: 0.25, oct: 1, lvl: 0.15, fc: 3000, ad: 0.2, as: 0 }]),
+  T('Bouncy', 'Bouncy Stab', { chorus: 0.4 }, [{ wave: 5, ssd: 0.4, pe: 3, pd: 0.03, ft: 1, fc: 1200, fe: 30, fd: 0.12, fs: 0, ad: 0.25, as: 0, ar: 0.1 }]),
+  T('Bouncy', 'Bouncy Kalimba', {}, [{ wave: 6, fmr: 4, fmi: 1.5, fmd: 0.1, pe: 5, pd: 0.015, ad: 0.6, as: 0, ar: 0.25 }, { wave: 4, lvl: 0.6, pe: 5, pd: 0.015, ad: 0.7, as: 0 }]),
+  T('Bouncy', 'Rubber Bass', { mono: 1, porta: 0.05 }, [{ wave: 0, pe: 9, pd: 0.06, ft: 1, fc: 300, fq: 0.55, fe: 36, fd: 0.18, fs: 0.15, ar: 0.08 }, { wave: 4, oct: -1, lvl: 0.5, pe: 9, pd: 0.06 }]),
+  T('Bouncy', 'Boing', { lfoP: 0.3, lfoR: 9 }, [{ wave: 4, pe: 24, pd: 0.09, ad: 0.5, as: 0, ar: 0.2 }, { wave: 3, oct: 1, lvl: 0.2, pe: 24, pd: 0.09, ad: 0.3, as: 0 }]),
+  T('Bouncy', 'Jelly Lead', { porta: 0.05, mono: 1 }, [{ wave: 2, pw: 0.3, pe: 5, pd: 0.04, fc: 3500, fq: 0.3, fe: 18, fd: 0.15, fs: 0.4, ar: 0.12 }, { wave: 0, fine: 9, lvl: 0.5, pe: 5, pd: 0.04, fc: 3500 }]),
+  T('Bouncy', 'Bubble Pluck', {}, [{ wave: 4, pe: -12, pd: 0.05, ad: 0.25, as: 0, ar: 0.1 }, { wave: 6, fmr: 2, fmi: 1.5, fmd: 0.05, lvl: 0.4, pe: -12, pd: 0.05, ad: 0.2, as: 0 }])
 ];
 export function zenParams(tone) {
   const o = { ...ZC, ...tone.c, tone: tone.name };
@@ -135,6 +160,7 @@ export function defaultParams(type, preset) {
   if (type === 'wavecraft') { const pr = WC_PRESETS.find(p => p.name === preset) || WC_PRESETS[0]; return { ...WC_DEF, ...pr.p, preset: pr.name }; }
   if (type === 'zenith') { const t = ZEN_TONES.find(z => z.name === preset) || ZEN_TONES[0]; return zenParams(t); }
   if (type === 'sampler') return { ...SAMPLER_DEF };
+  if (type === 'slicer') return { ...SLICER_DEF, slices: [] };
   return {};
 }
 
@@ -223,7 +249,8 @@ export function createInstrument(ctx, ch, env) {
     case 'wavecraft': return new WSynth(ctx, ch, env, 'wavecraft', WC_DEF);
     case 'zenith': return new WSynth(ctx, ch, env, 'zenith', ZEN_DEF);
     case 'audioclip': return new AudioClip(ctx, ch, env);
+    case 'slicer': return new SlicerInst(ctx, ch, env);
     default: return new Sampler(ctx, ch, env);
   }
 }
-export const INST_NAMES = { sampler: 'Sampler', audioclip: 'Audio clip', wavecraft: 'Wavecraft', zenith: 'Zenith' };
+export const INST_NAMES = { sampler: 'Sampler', audioclip: 'Audio clip', wavecraft: 'Wavecraft', zenith: 'Zenith', slicer: 'Loop Slicer' };
