@@ -1,0 +1,321 @@
+// main.js — BeatForge Studio bootstrap: app state, history, persistence, top bar, keyboard/MIDI, file import/export.
+import { $, h, uid, knob, numbox, select, toggle, popup, toast, setHintEl, hint, download, isTyping, askText, debounce } from './util.js';
+import { Engine, renderProject, encodeWav } from './engine.js';
+import { buildFactory } from './kits.js';
+import { STEP, BEAT, BAR, COLORS, getPat, patLen, newChannel, newPattern, newProject, normalizeProject, dbPut, dbAll } from './state.js';
+import { defaultParams } from './instruments.js';
+import { fxDefaults } from './fx.js';
+import { initWindows, win, getWin, resetLayout } from './ui/windows.js';
+import { initBrowser } from './ui/browser.js';
+import { initRack } from './ui/rack.js';
+import { initPiano } from './ui/piano.js';
+import { initPlaylist } from './ui/playlist.js';
+import { initMixer } from './ui/mixer.js';
+import { initPlugins } from './ui/plugins.js';
+
+const PKEY = 'bf_project_v2';
+const bus = new EventTarget();
+const app = window.BF = {
+  p: null, samples: new Map(), engine: null, activeWin: null, rec: false, kbOct: 5, views: {},
+  on(t, fn) { const l = e => fn(e.detail); bus.addEventListener(t, l); return () => bus.removeEventListener(t, l); },
+  emit(t, d) { bus.dispatchEvent(new CustomEvent(t, { detail: d })); },
+  pat() { return getPat(app.p, app.p.cur) || app.p.patterns[0]; },
+  chan(id) { return app.p.channels.find(c => c.id === id); },
+  touch(what) { app.engine.graph?.reconcile(app.p); app.emit('change', what); save(); },
+  commit(what) { app.touch(what); pushHist(); }
+};
+
+/* ---------------- history & persistence ---------------- */
+let hist = [], hi = -1;
+function pushHist() { const s = JSON.stringify(app.p); if (hist[hi] === s) return; hist = hist.slice(0, hi + 1); hist.push(s); if (hist.length > 120) hist.shift(); hi = hist.length - 1; }
+function restore(s) { app.p = normalizeProject(JSON.parse(s)); app.engine.graph.reconcile(app.p); app.emit('change', 'undo'); save(); }
+app.undo = () => { if (hi > 0) { hi--; restore(hist[hi]); hint('Undo'); } };
+app.redo = () => { if (hi < hist.length - 1) { hi++; restore(hist[hi]); hint('Redo'); } };
+const save = debounce(() => { try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* quota */ } }, 700);
+function loadProject(p) { app.p = normalizeProject(p); app.engine.graph.reconcile(app.p); hist = []; hi = -1; pushHist(); app.emit('change', 'all'); save(); }
+
+/* ---------------- samples & import ---------------- */
+const AUDIO_RE = /\.(wav|mp3|ogg|oga|flac|aif|aiff|m4a|aac|webm|opus)$/i;
+app.importFiles = async files => {
+  const ids = [];
+  for (const { file, path } of files) {
+    if (!AUDIO_RE.test(file.name) && !(file.type || '').startsWith('audio/')) continue;
+    const data = await file.arrayBuffer(); let buffer;
+    try { buffer = await app.engine.ctx.decodeAudioData(data.slice(0)); } catch { toast('Couldn’t read ' + file.name); continue; }
+    const id = 'u:' + uid(), name = file.name.replace(/\.[^.]+$/, ''), full = path + '/' + name;
+    const kind = /impulse|\bir\b|reverb|convol/i.test(full) ? 'ir' : 'sample';
+    try { await dbPut({ id, name, path: full, kind, data }); } catch { /* storage full: keep for this session */ }
+    app.samples.set(id, { id, name, path: full, buffer, kind, factory: false, root: 60, oneshot: buffer.duration < 3 });
+    ids.push(id);
+  }
+  if (ids.length) app.emit('samples');
+  return ids;
+};
+app.filesFromDrop = async dt => {
+  const out = [], entries = [...(dt.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean), plain = [...(dt.files || [])];
+  if (!entries.length) return plain.map(f => ({ file: f, path: 'My Samples/Imported' }));
+  const walk = async (entry, path) => {
+    if (entry.isFile) { const f = await new Promise((res, rej) => entry.file(res, rej)); out.push({ file: f, path: path === 'My Samples' ? 'My Samples/Imported' : path }); }
+    else if (entry.isDirectory) { const r = entry.createReader(); let batch; do { batch = await new Promise((res, rej) => r.readEntries(res, rej)); for (const e of batch) await walk(e, path + '/' + entry.name); } while (batch.length); }
+  };
+  for (const e of entries) await walk(e, 'My Samples');
+  return out;
+};
+async function loadUserSamples() {
+  let recs = []; try { recs = await dbAll(); } catch { return; }
+  for (const r of recs) {
+    try { const buffer = await app.engine.ctx.decodeAudioData(r.data.slice(0)); app.samples.set(r.id, { id: r.id, name: r.name, path: r.path, buffer, kind: r.kind || 'sample', factory: false, root: 60, oneshot: buffer.duration < 3 }); } catch { /* skip */ }
+  }
+}
+
+/* ---------------- channel / pattern helpers ---------------- */
+function freeInsert() { const used = new Set(app.p.channels.map(c => c.mixer)); for (let i = 1; i < app.p.mixer.length; i++) if (!used.has(i) && !app.p.mixer[i].fx.some(Boolean)) return i; return 0; }
+function link(ch) { const i = freeInsert(); ch.mixer = i; if (i && /^Insert \d+$/.test(app.p.mixer[i].name)) app.p.mixer[i].name = ch.name; }
+app.presetParams = (type, name) => defaultParams(type, name);
+app.addChannel = (type, preset) => {
+  const names = { wavecraft: 'Wavecraft', zenith: 'Zenith', sampler: 'Sampler' };
+  const ch = newChannel(type, preset && preset !== 'Init' ? preset : names[type], { preset, color: COLORS[app.p.channels.length % COLORS.length] });
+  link(ch); app.p.channels.push(ch); app.p.sel = ch.id; app.commit('channels'); toast('Added ' + ch.name); return ch;
+};
+app.addSamplerChannel = (sid, o = {}) => {
+  const s = app.samples.get(sid);
+  const ch = newChannel('sampler', s?.name || 'Sampler', { sampleId: sid, color: COLORS[app.p.channels.length % COLORS.length] });
+  ch.params.root = s?.root ?? 60; ch.params.oneshot = s?.oneshot === false ? 0 : 1; ch.params.choke = s?.choke || 0;
+  link(ch); app.p.channels.push(ch); app.p.sel = ch.id; if (!o.quiet) app.commit('channels'); return ch;
+};
+app.replaceSample = (chId, sid) => {
+  const ch = app.chan(chId), s = app.samples.get(sid); if (!ch || !s) return;
+  if (ch.type !== 'sampler' && ch.type !== 'audioclip') { toast('That channel isn’t a sampler'); return; }
+  ch.sampleId = sid; if (/^(Sampler|Kick|Clap|Hat|Snare|808)$/.test(ch.name) || ch.name === app.samples.get(ch.sampleId)?.name) ch.name = s.name;
+  ch.params.root = s.root ?? ch.params.root; if (s.oneshot === false) ch.params.oneshot = 0;
+  app.commit('sample'); toast(ch.name + ' → ' + s.name);
+};
+app.audioClipChannel = sid => {
+  let ch = app.p.channels.find(c => c.type === 'audioclip' && c.sampleId === sid); if (ch) return ch;
+  const s = app.samples.get(sid);
+  ch = newChannel('audioclip', s?.name || 'Audio', { sampleId: sid, color: '#3d8aa3' }); ch.params = { gain: 1 };
+  link(ch); app.p.channels.push(ch); return ch;
+};
+app.addAudioClip = sid => { const ch = app.audioClipChannel(sid); const end = app.p.playlist.clips.filter(c => c.track === 1).reduce((m, c) => Math.max(m, c.start + c.len), 0); app.views.playlist.newClip({ kind: 'audio', ref: ch.id }, 1, Math.ceil(end / BAR) * BAR); app.commit('playlist'); app.showWin('playlist'); };
+app.cloneChannel = id => { const ch = app.chan(id); if (!ch) return; const c = JSON.parse(JSON.stringify(ch)); c.id = uid(); c.name = ch.name + ' (2)'; app.p.channels.splice(app.p.channels.indexOf(ch) + 1, 0, c); for (const p of app.p.patterns) if (p.notes[id]) p.notes[c.id] = p.notes[id].map(n => ({ ...n })); app.p.sel = c.id; app.commit('channels'); };
+app.deleteChannel = id => {
+  const i = app.p.channels.findIndex(c => c.id === id); if (i < 0) return;
+  app.p.channels.splice(i, 1); for (const p of app.p.patterns) delete p.notes[id];
+  app.p.playlist.clips = app.p.playlist.clips.filter(c => !(c.kind === 'audio' && c.ref === id));
+  if (app.p.sel === id) app.p.sel = app.p.channels[Math.max(0, i - 1)]?.id || null;
+  getWin('ch:' + id)?.close(); app.commit('channels');
+};
+app.linkFreeInsert = id => { const ch = app.chan(id); if (ch) { link(ch); app.commit('chan'); } };
+app.addFxToSelected = type => { const ch = app.chan(app.p.sel); const i = ch?.mixer || 0; const k = app.p.mixer[i].fx.findIndex(x => !x); if (k < 0) { toast('No free FX slot on that track'); return; } app.p.mixer[i].fx[k] = { type, on: true, mix: 1, params: fxDefaults(type) }; app.commit('mixer'); app.views.mixer.select(i); app.showWin('mixer'); app.openFx(i, k); };
+app.newPattern = () => { const p = newPattern(app.p); app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
+app.clonePattern = () => { const src = app.pat(), p = newPattern(app.p); p.steps = src.steps; p.notes = JSON.parse(JSON.stringify(src.notes)); p.name = src.name + ' (2)'; app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
+app.deletePattern = () => {
+  if (app.p.patterns.length < 2) { toast('A project needs at least one pattern'); return; }
+  const id = app.p.cur; app.p.patterns = app.p.patterns.filter(p => p.id !== id); app.p.playlist.clips = app.p.playlist.clips.filter(c => !(c.kind === 'pattern' && c.ref === id)); app.p.cur = app.p.patterns[0].id; app.commit('patterns');
+};
+// Tick inside a pattern that is sounding right now (pattern mode, or a playlist clip in song mode).
+app.patternPlayhead = (patId, pos) => {
+  if (!pos) return null;
+  if (app.p.mode !== 'song') return patId === app.p.cur ? pos.tick : null;
+  const pat = getPat(app.p, patId); if (!pat) return null;
+  for (const c of app.p.playlist.clips) if (c.kind === 'pattern' && c.ref === patId && pos.tick >= c.start && pos.tick < c.start + c.len) return ((pos.tick - c.start + (c.off || 0)) % patLen(pat));
+  return null;
+};
+app.showWin = id => { if (id === 'browser') { document.body.classList.toggle('nobrowser'); setTimeout(() => app.emit('change', 'layout'), 50); return; } const w = getWin(id); if (!w) return; if (w.isOpen() && app.activeWin === id) w.close(); else w.open(); };
+app.openPiano = id => { app.p.sel = id; app.views.piano.open(id); };
+
+/* ---------------- top bar ---------------- */
+function buildTop() {
+  const top = $('#top');
+  const fileBtn = h('button', { class: 'menu-btn' }, 'File');
+  fileBtn.onclick = e => {
+    const r = fileBtn.getBoundingClientRect();
+    popup(r.left, r.bottom + 2, [
+      { label: 'New project', fn: async () => { if (confirm('Start a new project? Unsaved changes in this one will be lost (save to a file first if you want to keep it).')) { app.engine.stop(); loadProject(newProject(app.samples, false)); } } },
+      { label: 'New project with demo beat', fn: () => { if (confirm('Replace the current project with the demo beat?')) { app.engine.stop(); loadProject(newProject(app.samples, true)); } } },
+      '-',
+      { label: 'Open project file…', key: '', fn: () => projIn.click() },
+      { label: 'Save project file…', key: 'Ctrl+S', fn: saveProjectFile },
+      '-',
+      { label: 'Export song as WAV', fn: () => exportWav('song') },
+      { label: 'Export current pattern as WAV (4 loops)', fn: () => exportWav('pat') },
+      '-',
+      { label: 'Import audio files…', fn: () => $('#browser input[type=file]:not([webkitdirectory])').click() },
+      { label: 'Import a folder / drum kit…', fn: () => $('#browser input[webkitdirectory]').click() },
+      '-',
+      { label: 'Undo', key: 'Ctrl+Z', fn: app.undo }, { label: 'Redo', key: 'Ctrl+Y', fn: app.redo },
+      '-',
+      { label: 'Rename project…', fn: async () => { const n = await askText('Project name', app.p.name); if (n) { app.p.name = n; app.commit('name'); } } },
+      { label: 'Reset window layout', fn: () => { resetLayout(); location.reload(); } }
+    ]);
+  };
+  const editBtn = h('button', { class: 'menu-btn edit' }, 'Edit');
+  editBtn.onclick = () => { const r = editBtn.getBoundingClientRect(); popup(r.left, r.bottom + 2, [{ label: 'Undo', key: 'Ctrl+Z', fn: app.undo }, { label: 'Redo', key: 'Ctrl+Y', fn: app.redo }]); };
+  const projIn = h('input', { type: 'file', accept: '.bfp,.json,application/json', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openProjectFile(f); } });
+
+  const patBtn = h('button', { class: 'mode', title: 'Pattern mode — loop the selected pattern' }, 'PAT');
+  const songBtn = h('button', { class: 'mode', title: 'Song mode — play the playlist arrangement' }, 'SONG');
+  const setMode = m => { app.p.mode = m; patBtn.classList.toggle('on', m !== 'song'); songBtn.classList.toggle('on', m === 'song'); app.engine.restart(); app.touch('mode'); };
+  patBtn.onclick = () => setMode('pat'); songBtn.onclick = () => setMode('song');
+  const play = h('button', { class: 'tp play', title: 'Play / pause (Space)' }, '▶');
+  const stop = h('button', { class: 'tp', title: 'Stop' }, '■');
+  const rec = h('button', { class: 'tp rec', title: 'Record notes from your computer keyboard or MIDI into the selected channel' }, '●');
+  const metro = toggle('♩', false, v => { app.engine.metro = v; }, 'Metronome');
+  play.onclick = () => app.engine.toggle(); stop.onclick = () => app.engine.stop();
+  rec.onclick = () => { app.rec = !app.rec; rec.classList.toggle('on', app.rec); hint(app.rec ? 'Recording armed — press play, then play notes with your keyboard (Z S X D C…) or MIDI' : 'Recording off'); };
+  const tempo = numbox({ value: app.p.bpm, min: 20, max: 300, step: 1, fine: 0.1, pps: 4, cls: 'tempo', title: 'Tempo (BPM)', fmt: v => (+v).toFixed(v % 1 ? 1 : 0), onInput: v => { app.engine.setTempo(v); app.touch('param'); }, onCommit: () => app.commit('bpm') });
+  const time = h('div', { class: 'time', title: 'Bar : beat : step' }, '1:1:1');
+  const patSel = h('select', { class: 'sel patsel', title: 'Current pattern' }); patSel.onchange = () => { app.p.cur = patSel.value; app.touch('pattern'); };
+  patSel.addEventListener('keydown', e => e.stopPropagation());
+  const patMenu = h('button', { class: 'tbtn', title: 'Pattern options' }, '⋯');
+  patMenu.onclick = e => popup(e.clientX, e.clientY, [
+    { label: 'New pattern', fn: app.newPattern }, { label: 'Clone pattern', fn: app.clonePattern },
+    { label: 'Rename…', fn: async () => { const n = await askText('Pattern name', app.pat().name); if (n) { app.pat().name = n; app.commit('patterns'); } } },
+    { label: 'Next color', fn: () => { const p = app.pat(); p.color = COLORS[(COLORS.indexOf(p.color) + 1) % COLORS.length]; app.commit('patterns'); } },
+    { label: 'Delete pattern', fn: app.deletePattern }
+  ]);
+  const prevP = h('button', { class: 'tbtn pat-step', title: 'Previous pattern' }, '‹'), nextP = h('button', { class: 'tbtn pat-step', title: 'Next pattern' }, '›'), addP = h('button', { class: 'tbtn', title: 'New pattern' }, '＋');
+  const stepPat = d => { const a = app.p.patterns, i = a.findIndex(p => p.id === app.p.cur); app.p.cur = a[(i + d + a.length) % a.length].id; app.touch('pattern'); };
+  prevP.onclick = () => stepPat(-1); nextP.onclick = () => stepPat(1); addP.onclick = app.newPattern;
+  const master = knob({ hl: 'Master volume', min: 0, max: 1.2, def: 0.8, value: app.p.master, unit: '%', size: 28, onInput: v => { app.p.master = v; app.touch('param'); }, onCommit: () => app.commit('master') });
+  const meter = h('canvas', { class: 'top-meter', width: 70, height: 26 });
+  const octBox = numbox({ value: app.kbOct, min: 1, max: 8, title: 'Computer-keyboard octave', fmt: v => 'C' + v, onInput: v => { app.kbOct = v; } });
+  const midiBtn = h('button', { class: 'btn sm', title: 'Use a USB/Bluetooth MIDI keyboard' }, 'MIDI'); midiBtn.onclick = () => initMidi(midiBtn);
+  const winBtn = (id, label, key) => { const b = h('button', { class: 'wbtn', title: label + (key ? ' (' + key + ')' : ''), dataset: { w: id } }, label); b.onclick = () => app.showWin(id); return b; };
+  top.append(
+    h('div', { class: 'tb-row' },
+      h('div', { class: 'logo' }, 'Beat', h('b', null, 'Forge')), fileBtn, editBtn, projIn,
+      h('div', { class: 'tb-group' }, patBtn, songBtn), h('div', { class: 'tb-group' }, play, stop, rec, metro),
+      h('div', { class: 'tb-group col' }, tempo, h('span', { class: 'tb-l' }, 'BPM')), time,
+      h('div', { class: 'tb-group' }, prevP, patSel, nextP, addP, patMenu),
+      h('div', { class: 'tb-group wins' }, winBtn('playlist', 'Playlist', 'F5'), winBtn('rack', 'Channel rack', 'F6'), winBtn('piano', 'Piano roll', 'F7'), winBtn('mixer', 'Mixer', 'F9'), winBtn('browser', 'Browser', 'F8')),
+      h('div', { class: 'tb-group right' }, h('div', { class: 'tb-group col' }, octBox, h('span', { class: 'tb-l' }, 'Keys')), midiBtn, master, meter)),
+    h('div', { id: 'hint' }, 'Welcome to BeatForge — hover anything for help. Space plays, Z S X D C… play the selected channel.')
+  );
+  setHintEl($('#hint'));
+  const sync = () => {
+    patBtn.classList.toggle('on', app.p.mode !== 'song'); songBtn.classList.toggle('on', app.p.mode === 'song');
+    tempo.set(app.p.bpm); master.set(app.p.master);
+    patSel.replaceChildren(...app.p.patterns.map(p => h('option', { value: p.id }, p.name))); patSel.value = app.p.cur;
+    document.title = (app.p.name && app.p.name !== 'Untitled' ? app.p.name + ' — ' : '') + 'BeatForge Studio';
+  };
+  app.on('change', w => { if (w !== 'param' && w !== 'notes-live') sync(); });
+  app.on('transport', () => { play.textContent = app.engine.playing ? '❚❚' : '▶'; play.classList.toggle('on', app.engine.playing); });
+  app.on('wins', () => document.querySelectorAll('.wbtn').forEach(b => b.classList.toggle('on', b.dataset.w === 'browser' ? !document.body.classList.contains('nobrowser') : !!getWin(b.dataset.w)?.isOpen())));
+  sync();
+  return { time, meter };
+}
+
+/* ---------------- project files & export ---------------- */
+const ab2b64 = ab => { const u = new Uint8Array(ab); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const b642ab = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; };
+async function saveProjectFile() {
+  const used = new Set(app.p.channels.map(c => c.sampleId).filter(id => id?.startsWith('u:')));
+  for (const m of app.p.mixer) for (const f of m.fx) if (f?.params?.ir?.startsWith?.('u:')) used.add(f.params.ir);
+  let recs = []; try { recs = await dbAll(); } catch { /* */ }
+  const samples = recs.filter(r => used.has(r.id)).map(r => ({ id: r.id, name: r.name, path: r.path, kind: r.kind, b64: ab2b64(r.data) }));
+  download(new Blob([JSON.stringify({ beatforge: 2, project: app.p, samples })], { type: 'application/json' }), (app.p.name || 'beat').replace(/[^\w\- ]+/g, '') + '.bfp');
+  toast('Project saved to your Downloads');
+}
+async function openProjectFile(file) {
+  try {
+    const o = JSON.parse(await file.text()); const proj = o.project || o;
+    for (const s of o.samples || []) {
+      const data = b642ab(s.b64); try { await dbPut({ id: s.id, name: s.name, path: s.path, kind: s.kind, data }); } catch { /* */ }
+      try { const buffer = await app.engine.ctx.decodeAudioData(data.slice(0)); app.samples.set(s.id, { id: s.id, name: s.name, path: s.path, buffer, kind: s.kind || 'sample', factory: false, root: 60 }); } catch { /* */ }
+    }
+    app.engine.stop(); loadProject(proj); app.emit('samples'); toast('Opened ' + file.name);
+  } catch (e) { toast('That file isn’t a BeatForge project'); }
+}
+async function exportWav(mode) {
+  if (mode === 'song' && !app.p.playlist.clips.length) { toast('The playlist is empty — exporting the current pattern instead'); mode = 'pat'; }
+  const ov = h('div', { class: 'dlg-ov' }, h('div', { class: 'dlg' }, h('div', { class: 'dlg-t' }, 'Rendering…'), h('div', { class: 'fx-tip' }, 'Mixing your track down to a WAV file.')));
+  document.body.append(ov);
+  try { const buf = await renderProject(app, { mode }); download(encodeWav(buf), (app.p.name || 'beat').replace(/[^\w\- ]+/g, '') + '.wav'); toast('Exported ' + buf.duration.toFixed(1) + ' s WAV'); }
+  catch (e) { console.error(e); toast('Export failed: ' + e.message); }
+  finally { ov.remove(); }
+}
+app.exportWav = exportWav;
+
+/* ---------------- keyboard piano & MIDI ---------------- */
+const KEYMAP = { KeyZ: 0, KeyS: 1, KeyX: 2, KeyD: 3, KeyC: 4, KeyV: 5, KeyG: 6, KeyB: 7, KeyH: 8, KeyN: 9, KeyJ: 10, KeyM: 11, Comma: 12, KeyL: 13, Period: 14, Semicolon: 15, Slash: 16,
+  KeyQ: 12, Digit2: 13, KeyW: 14, Digit3: 15, KeyE: 16, KeyR: 17, Digit5: 18, KeyT: 19, Digit6: 20, KeyY: 21, Digit7: 22, KeyU: 23, KeyI: 24, Digit9: 25, KeyO: 26, Digit0: 27, KeyP: 28, BracketLeft: 29, Equal: 30, BracketRight: 31 };
+const held = new Map();
+function liveDown(src, key, vel) {
+  const ch = app.p.sel; if (!ch || held.has(src)) return;
+  const id = app.engine.liveOn(ch, key, vel); const pos = app.engine.pos();
+  held.set(src, { id, ch, key, vel, t0: pos ? app.recTick(pos) : null });
+}
+function liveUp(src) {
+  const n = held.get(src); if (!n) return; held.delete(src); app.engine.liveOff(n.ch, n.id);
+  if (app.rec && n.t0 != null && app.engine.playing) {
+    const pos = app.engine.pos(), pat = app.pat(), L = patLen(pat); let t1 = app.recTick(pos); if (t1 < n.t0) t1 += L;
+    const t = Math.round(n.t0 / STEP) * STEP % L, d = Math.max(STEP / 2, Math.round((t1 - n.t0) / (STEP / 2)) * (STEP / 2));
+    (pat.notes[n.ch] ||= []).push({ t, d, k: n.key, v: n.vel }); app.commit('notes');
+  }
+}
+app.recTick = pos => { const L = patLen(app.pat()); return app.p.mode === 'song' ? (app.patternPlayhead(app.p.cur, pos) ?? pos.tick % L) : pos.tick % L; };
+async function initMidi(btn) {
+  if (!navigator.requestMIDIAccess) { toast('This browser doesn’t support MIDI devices'); return; }
+  try {
+    const acc = await navigator.requestMIDIAccess(); let n = 0;
+    const hook = () => { n = 0; for (const inp of acc.inputs.values()) { n++; inp.onmidimessage = m => { const [s, d1, d2] = m.data, t = s & 0xf0; if (t === 0x90 && d2 > 0) liveDown('m' + d1, d1, d2 / 127); else if (t === 0x80 || (t === 0x90 && d2 === 0)) liveUp('m' + d1); }; } btn.classList.toggle('on', n > 0); };
+    hook(); acc.onstatechange = hook; toast(n ? `MIDI ready — ${n} device${n > 1 ? 's' : ''}` : 'No MIDI devices found — plug one in');
+  } catch { toast('MIDI access was blocked'); }
+}
+function keys() {
+  addEventListener('keydown', e => {
+    if (isTyping(e)) return;
+    const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (e.code === 'Space') { e.preventDefault(); app.engine.toggle(); return; }
+    if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); app.undo(); return; }
+    if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); app.redo(); return; }
+    if (ctrl && k === 's') { e.preventDefault(); saveProjectFile(); return; }
+    const F = { F5: 'playlist', F6: 'rack', F7: 'piano', F8: 'browser', F9: 'mixer' }; if (F[e.key]) { e.preventDefault(); app.showWin(F[e.key]); return; }
+    const w = app.activeWin && getWin(app.activeWin);
+    if (w?.keys && w.isOpen() && w.keys(e)) { e.preventDefault(); return; }
+    if (!ctrl && !e.altKey && KEYMAP[e.code] !== undefined) { e.preventDefault(); if (!e.repeat) liveDown(e.code, app.kbOct * 12 + KEYMAP[e.code], 0.8); }
+  });
+  addEventListener('keyup', e => { if (KEYMAP[e.code] !== undefined) liveUp(e.code); });
+  addEventListener('blur', () => { for (const k of [...held.keys()]) liveUp(k); });
+}
+
+/* ---------------- boot ---------------- */
+async function boot() {
+  const msg = $('#bootMsg'), btn = $('#bootBtn');
+  btn.disabled = true; msg.textContent = 'Starting audio engine…';
+  app.engine = new Engine(app);
+  try { await app.engine.init(); } catch (e) { msg.textContent = 'Your browser blocked the audio engine: ' + e.message; btn.disabled = false; return; }
+  msg.textContent = 'Building factory sounds…';
+  const fac = await buildFactory(app.engine.ctx.sampleRate, (i, n) => { msg.textContent = `Building factory sounds… ${Math.round(i / n * 100)}%`; });
+  for (const s of fac) app.samples.set(s.id, s);
+  msg.textContent = 'Loading your samples…'; await loadUserSamples();
+  let p = null; try { p = JSON.parse(localStorage.getItem(PKEY)); } catch { p = null; }
+  app.p = normalizeProject(p && p.v === 2 ? p : newProject(app.samples, true));
+  app.engine.build(); pushHist();
+  $('#boot').remove(); $('#app').hidden = false;
+  const tb = buildTop();
+  initWindows(app, $('#desk'));
+  app.views.browser = initBrowser(app);
+  app.views.playlist = initPlaylist(app);
+  app.views.rack = initRack(app);
+  app.views.piano = initPiano(app);
+  app.views.mixer = initMixer(app);
+  const pl = initPlugins(app); app.openChannel = pl.openChannel; app.openFx = pl.openFx;
+  for (const id of ['rack']) getWin(id)?.isOpen() && getWin(id).front();
+  keys(); app.emit('wins'); app.emit('change', 'all');
+  let lastT = '';
+  const frame = () => {
+    const pos = app.engine.pos();
+    for (const v of Object.values(app.views)) v.frame?.(pos);
+    const t = pos ? pos.tick : (app.p.mode === 'song' ? app.p.songPos : 0), s = `${Math.floor(t / BAR) + 1}:${Math.floor((t % BAR) / BEAT) + 1}:${Math.floor((t % BEAT) / STEP) + 1}`;
+    if (s !== lastT) { tb.time.textContent = s; lastT = s; }
+    const [l, r] = app.engine.graph.masterPeak(), c = tb.meter.getContext('2d');
+    c.fillStyle = '#0f1215'; c.fillRect(0, 0, 70, 26);
+    [l, r].forEach((v, i) => { const n = Math.max(0, Math.min(1, (20 * Math.log10(v + 1e-6) + 48) / 50)); c.fillStyle = n > 0.94 ? '#ff5a4a' : n > 0.8 ? '#e6d23a' : '#3ad17a'; c.fillRect(2, 3 + i * 11, n * 66, 9); });
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+  window.addEventListener('beforeunload', () => { try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* */ } });
+}
+$('#bootBtn').addEventListener('click', boot);
