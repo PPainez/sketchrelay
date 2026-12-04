@@ -1,8 +1,9 @@
 /* ============================================================
    GAME LIST: add a new game by copying one entry below.
    status: "live" (playable) or "soon" (shows as coming soon)
-   art: one of the built-in cover styles in hub.js (sketch, guess, video, blocks, orbit, maze, cards)
+   art: one of the built-in cover styles in hub.js (sketch, guess, video, beat, blocks, orbit, maze, cards)
    kind: 'app' puts it in the Apps section instead of Games
+   hidden: true keeps it off the hub until Admin is unlocked (top-right Admin button)
    ============================================================ */
 window.HUB_NAME = 'Game Hub';
 
@@ -47,6 +48,21 @@ window.GAMES = [
     status: 'live',
     art: 'video',
     color: '#e11d48',
+    added: '2026-12-04'
+  },
+  {
+    id: 'beatforge',
+    kind: 'app',
+    hidden: true,
+    title: 'BeatForge',
+    tagline: 'Make beats in your browser.',
+    description: 'A browser beat maker — step sequencer with synthesized drums, bass and lead synths, patterns, swing and tap tempo. Everything runs offline in the tab.',
+    url: 'beatforge/',
+    players: 'App',
+    tags: ['App', 'Music'],
+    status: 'live',
+    art: 'beat',
+    color: '#ff8c2b',
     added: '2026-12-04'
   },
   {

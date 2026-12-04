@@ -39,6 +39,10 @@
       orbit: `
         <g fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="2"><ellipse cx="160" cy="100" rx="110" ry="40"/><ellipse cx="160" cy="100" rx="60" ry="80" transform="rotate(30 160 100)"/></g>
         <circle cx="160" cy="100" r="26" fill="#fff"/><circle cx="270" cy="100" r="9" fill="#fff"/><circle cx="118" cy="34" r="7" fill="#fff" opacity=".8"/>`,
+      beat: `
+        <g opacity=".16" fill="#fff"><circle cx="286" cy="30" r="56"/><circle cx="26" cy="188" r="48"/></g>
+        <g transform="translate(70 56)">${[0,1,2,3,4,5,6].map(i=>{const h=[54,30,78,44,90,36,62][i];return `<rect x="${i*26}" y="${96-h}" width="16" height="${h}" rx="4" fill="#fff" opacity="${.65+((i%2)*.3)}"/>`;}).join('')}</g>
+        <circle cx="250" cy="150" r="10" fill="#fff"/><circle cx="276" cy="150" r="10" fill="#fff" opacity=".7"/>`,
       maze: `<g fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" opacity=".85"><path d="M50 40h220v120H90V80h140v40h-80"/></g>`,
       cards: `<g><rect x="90" y="45" width="80" height="112" rx="10" fill="#fff" opacity=".6" transform="rotate(-12 130 100)"/><rect x="120" y="44" width="80" height="112" rx="10" fill="#fff" opacity=".8"/><rect x="150" y="45" width="80" height="112" rx="10" fill="#fff" transform="rotate(12 190 100)"/></g>`
     };
@@ -58,14 +62,85 @@
     return live ? `<a class="gcard" href="${esc(g.url)}">${inner}</a>` : `<div class="gcard soon">${inner}</div>`;
   }
 
+  /* ---- Admin gate (reveals entries flagged hidden:true) ----
+     Note: this is a convenience "soft" lock on a static site, not real
+     security. The check is against a hash so the password isn't stored
+     in plaintext, but anyone determined can still bypass client-side code. */
+  const ADMIN_HASH = 'fa98c982008de8edac789134822ec5d3e08f9563c4539b5290980320825c158b';
+  const admin = {
+    unlocked: () => localStorage.getItem('hubAdmin') === '1',
+    lock() { localStorage.removeItem('hubAdmin'); location.reload(); }
+  };
+  async function sha256(s) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Games visible right now: everything, minus hidden ones unless admin is unlocked.
+  function visible(list) { return (list || []).filter(g => !g.hidden || admin.unlocked()); }
+
+  function injectAdminUI() {
+    if (document.getElementById('adminStyle')) return;
+    const st = document.createElement('style');
+    st.id = 'adminStyle';
+    st.textContent = `
+      .adminbtn{margin-left:14px;font:inherit;font-weight:600;color:#9aa0ab;background:none;border:0;cursor:pointer;padding:6px 4px;opacity:.6;transition:opacity .15s}
+      .adminbtn:hover{opacity:1;color:#fff}
+      .adminbtn.unlocked{color:#ff8c2b;opacity:1}
+      .admin-ov{position:fixed;inset:0;background:rgba(10,10,14,.6);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;z-index:999}
+      .admin-card{background:#1e1e26;border:1px solid #33333f;border-radius:16px;padding:22px;width:300px;max-width:90vw;box-shadow:0 20px 60px rgba(0,0,0,.5);font-family:Inter,system-ui,sans-serif;color:#e9e9f0}
+      .admin-card h3{margin:0 0 4px;font-size:16px}
+      .admin-card p{margin:0 0 14px;font-size:12px;color:#8b8b9a}
+      .admin-card input{width:100%;box-sizing:border-box;background:#262630;border:1px solid #33333f;border-radius:9px;color:#fff;padding:10px 12px;font-size:14px;margin-bottom:6px}
+      .admin-err{color:#ff7a7a;font-size:12px;min-height:16px;margin-bottom:8px}
+      .admin-row{display:flex;gap:8px}
+      .admin-row button{flex:1;border-radius:9px;padding:10px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid #33333f;background:#262630;color:#e9e9f0}
+      .admin-row button.go{background:#ff8c2b;border-color:#ff8c2b;color:#1a1a22}`;
+    document.head.appendChild(st);
+
+    const links = document.querySelector('.nav .links');
+    if (links && !links.querySelector('.adminbtn')) {
+      const b = document.createElement('button');
+      b.className = 'adminbtn' + (admin.unlocked() ? ' unlocked' : '');
+      b.textContent = admin.unlocked() ? 'Admin ✓' : 'Admin';
+      b.title = admin.unlocked() ? 'Exit admin mode' : 'Admin access';
+      b.onclick = () => admin.unlocked() ? admin.lock() : openModal();
+      links.appendChild(b);
+    }
+  }
+
+  function openModal() {
+    const ov = document.createElement('div');
+    ov.className = 'admin-ov';
+    ov.innerHTML = `<div class="admin-card">
+      <h3>Admin access</h3><p>Enter the password to unlock hidden apps.</p>
+      <input type="password" id="admPw" placeholder="Password" autocomplete="off" autofocus>
+      <div class="admin-err" id="admErr"></div>
+      <div class="admin-row"><button id="admCancel">Cancel</button><button class="go" id="admGo">Unlock</button></div>
+    </div>`;
+    document.body.appendChild(ov);
+    const pw = ov.querySelector('#admPw'), err = ov.querySelector('#admErr');
+    const close = () => ov.remove();
+    const submit = async () => {
+      if (await sha256(pw.value) === ADMIN_HASH) { localStorage.setItem('hubAdmin', '1'); location.reload(); }
+      else { err.textContent = 'Incorrect password.'; pw.value = ''; pw.focus(); }
+    };
+    ov.querySelector('#admCancel').onclick = close;
+    ov.querySelector('#admGo').onclick = submit;
+    ov.onclick = e => { if (e.target === ov) close(); };
+    pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') close(); });
+    setTimeout(() => pw.focus(), 30);
+  }
+
   function nav() {
     const n = document.querySelector('.nav'); if (!n) return;
     const on = () => n.classList.toggle('scrolled', scrollY > 4);
     addEventListener('scroll', on, { passive: true }); on();
     document.querySelectorAll('[data-hub-name]').forEach(el => el.textContent = window.HUB_NAME || 'Game Hub');
     const y = document.getElementById('year'); if (y) y.textContent = new Date().getFullYear();
+    injectAdminUI();
   }
 
-  window.Hub = { esc, cover, card, nav };
+  window.Hub = { esc, cover, card, nav, visible, admin };
   document.addEventListener('DOMContentLoaded', nav);
 })();

@@ -56,7 +56,8 @@
 <footer><div class="wrap"><span>© <span id="year"></span> <span data-hub-name>Game Hub</span></span><a href="games.html">All games</a></div></footer>
 
 <script>
-  const APPS = GAMES.filter(g => g.kind === 'app'), ONLYGAMES = GAMES.filter(g => g.kind !== 'app');
+  const VIS = Hub.visible(GAMES);
+  const APPS = VIS.filter(g => g.kind === 'app'), ONLYGAMES = VIS.filter(g => g.kind !== 'app');
   const live = ONLYGAMES.filter(g => g.status === 'live');
   const featured = live[0];
   document.title = window.HUB_NAME || 'Game Hub';

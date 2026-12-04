@@ -35,7 +35,7 @@
 
 <script>
   const KIND = new URLSearchParams(location.search).get('kind') === 'app' ? 'app' : 'game';
-  const LIST = GAMES.filter(g => (g.kind || 'game') === KIND);
+  const LIST = Hub.visible(GAMES).filter(g => (g.kind || 'game') === KIND);
   const label = KIND === 'app' ? 'Apps' : 'Games';
   document.title = label + ' · ' + (window.HUB_NAME || 'Game Hub');
   document.querySelector('.page-head h1').textContent = 'All ' + label.toLowerCase();
