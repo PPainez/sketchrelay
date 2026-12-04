@@ -27,6 +27,13 @@
           <rect x="196" y="82" width="104" height="28" rx="14" fill="#fff" opacity=".9"/><text x="210" y="101" fill="#b45309">so close!</text>
           <rect x="196" y="120" width="96" height="28" rx="14" fill="#dcfce7"/><text x="208" y="139" fill="#16a34a">✓ got it!</text>
         </g>`,
+      video: `
+        <g opacity=".16" fill="#fff"><circle cx="290" cy="28" r="58"/><circle cx="24" cy="186" r="50"/></g>
+        <rect x="60" y="38" width="200" height="124" rx="16" fill="#fff"/>
+        <rect x="74" y="52" width="172" height="78" rx="9" fill="${c}" opacity=".16"/>
+        <path d="M148 74v34l28-17z" fill="${c}"/>
+        <rect x="74" y="140" width="172" height="6" rx="3" fill="#e4e4e7"/><rect x="74" y="140" width="96" height="6" rx="3" fill="${c}"/>
+        <circle cx="170" cy="143" r="7" fill="${c}"/>`,
       blocks: `
         <g fill="#fff">${[[60,60],[100,60],[100,100],[140,100],[200,80],[200,120],[240,120],[240,80]].map(([x,y],i)=>`<rect x="${x}" y="${y}" width="36" height="36" rx="7" opacity="${.35+i*.08}"/>`).join('')}</g>`,
       orbit: `

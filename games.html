@@ -13,7 +13,7 @@
 <body>
 <nav class="nav"><div class="wrap">
   <a class="brand" href="./"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="16" cy="11" r=".6" fill="#fff"/><circle cx="18" cy="13" r=".6" fill="#fff"/></svg></span><span data-hub-name>Game Hub</span></a>
-  <div class="links"><a href="./">Home</a><a href="games.html" class="on">Games</a></div>
+  <div class="links"><a href="./">Home</a><a href="games.html" class="on" data-k="game">Games</a><a href="games.html?kind=app" data-k="app">Apps</a></div>
 </div></nav>
 
 <main class="wrap">
@@ -34,10 +34,16 @@
 <footer><div class="wrap"><span>© <span id="year"></span> <span data-hub-name>Game Hub</span></span><a href="./">Home</a></div></footer>
 
 <script>
-  document.title = 'Games · ' + (window.HUB_NAME || 'Game Hub');
-  const live = GAMES.filter(g => g.status === 'live').length;
-  document.getElementById('sub').textContent = `${live} playable now, ${GAMES.length - live} on the way.`;
-  const tags = ['All', ...new Set(GAMES.flatMap(g => g.tags || []))];
+  const KIND = new URLSearchParams(location.search).get('kind') === 'app' ? 'app' : 'game';
+  const LIST = GAMES.filter(g => (g.kind || 'game') === KIND);
+  const label = KIND === 'app' ? 'Apps' : 'Games';
+  document.title = label + ' · ' + (window.HUB_NAME || 'Game Hub');
+  document.querySelector('.page-head h1').textContent = 'All ' + label.toLowerCase();
+  document.querySelectorAll('.links a[data-k]').forEach(a => a.classList.toggle('on', a.dataset.k === KIND));
+  document.getElementById('q').placeholder = 'Search ' + label.toLowerCase();
+  const live = LIST.filter(g => g.status === 'live').length;
+  document.getElementById('sub').textContent = KIND === 'app' ? `${live} app${live === 1 ? '' : 's'} ready to use.` : `${live} playable now, ${LIST.length - live} on the way.`;
+  const tags = ['All', ...new Set(LIST.flatMap(g => g.tags || []))];
   let tag = 'All';
   const chips = document.getElementById('chips');
   chips.innerHTML = tags.map(t => `<button class="chip${t === 'All' ? ' on' : ''}" data-t="${Hub.esc(t)}">${Hub.esc(t)}</button>`).join('');
@@ -46,7 +52,7 @@
   q.oninput = render; sort.onchange = render;
   function render() {
     const s = q.value.trim().toLowerCase();
-    let list = GAMES.filter(g => (tag === 'All' || (g.tags || []).includes(tag)) &&
+    let list = LIST.filter(g => (tag === 'All' || (g.tags || []).includes(tag)) &&
       (!s || [g.title, g.tagline, g.description, ...(g.tags || [])].join(' ').toLowerCase().includes(s)));
     list.sort((a, b) => (a.status === 'live' ? 0 : 1) - (b.status === 'live' ? 0 : 1) ||
       (sort.value === 'az' ? a.title.localeCompare(b.title) : b.added.localeCompare(a.added)));

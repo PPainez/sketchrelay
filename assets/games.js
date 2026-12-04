@@ -1,7 +1,8 @@
 /* ============================================================
    GAME LIST: add a new game by copying one entry below.
    status: "live" (playable) or "soon" (shows as coming soon)
-   art: one of the built-in cover styles in hub.js (sketch, blocks, orbit, maze, cards)
+   art: one of the built-in cover styles in hub.js (sketch, guess, video, blocks, orbit, maze, cards)
+   kind: 'app' puts it in the Apps section instead of Games
    ============================================================ */
 window.HUB_NAME = 'Game Hub';
 
@@ -32,6 +33,20 @@ window.GAMES = [
     status: 'live',
     art: 'guess',
     color: '#0d9488',
+    added: '2026-12-04'
+  },
+  {
+    id: 'videos',
+    kind: 'app',
+    title: 'Videos',
+    tagline: 'Search and watch YouTube videos.',
+    description: 'Search, trending, channels, playlists, comments, subscriptions and watch history. Videos play through YouTube\'s official player.',
+    url: 'videos/',
+    players: 'App',
+    tags: ['App', 'Video'],
+    status: 'live',
+    art: 'video',
+    color: '#e11d48',
     added: '2026-12-04'
   },
   {

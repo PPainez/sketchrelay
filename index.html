@@ -17,7 +17,7 @@
 <body>
 <nav class="nav"><div class="wrap">
   <a class="brand" href="./"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="16" cy="11" r=".6" fill="#fff"/><circle cx="18" cy="13" r=".6" fill="#fff"/></svg></span><span data-hub-name>Game Hub</span></a>
-  <div class="links"><a href="./" class="on">Home</a><a href="games.html">Games</a></div>
+  <div class="links"><a href="./" class="on">Home</a><a href="games.html">Games</a><a href="games.html?kind=app">Apps</a></div>
 </div></nav>
 
 <main class="wrap">
@@ -39,6 +39,11 @@
     <div class="rail" id="rail"></div>
   </section>
 
+  <section class="block" id="appsBlock">
+    <div class="sec-head"><h2>Apps</h2><a href="games.html?kind=app">See all →</a></div>
+    <div class="rail" id="appRail"></div>
+  </section>
+
   <section class="block">
     <div class="stats">
       <div class="stat"><b>Play in your browser</b><span>Works on phones, tablets and computers.</span></div>
@@ -51,7 +56,8 @@
 <footer><div class="wrap"><span>© <span id="year"></span> <span data-hub-name>Game Hub</span></span><a href="games.html">All games</a></div></footer>
 
 <script>
-  const live = GAMES.filter(g => g.status === 'live');
+  const APPS = GAMES.filter(g => g.kind === 'app'), ONLYGAMES = GAMES.filter(g => g.kind !== 'app');
+  const live = ONLYGAMES.filter(g => g.status === 'live');
   const featured = live[0];
   document.title = window.HUB_NAME || 'Game Hub';
   if (featured) {
@@ -60,8 +66,10 @@
     f.innerHTML = `<div class="cover">${Hub.cover(featured)}</div><div class="meta"><div><div class="t">${Hub.esc(featured.title)}</div><div class="s">${Hub.esc(featured.tagline)}</div></div><span class="btn">Play</span></div>`;
     const hp = document.getElementById('heroPlay'); hp.href = featured.url; hp.querySelector('span').textContent = 'Play ' + featured.title;
   }
-  document.getElementById('countLine').textContent = live.length === 1 ? '1 game live · more coming soon' : `${live.length} games live`;
-  const sorted = GAMES.slice().sort((a, b) => (a.status === 'live' ? 0 : 1) - (b.status === 'live' ? 0 : 1) || b.added.localeCompare(a.added));
+  document.getElementById('countLine').textContent = live.length === 1 ? '1 game live · more coming soon' : `${live.length} games live` + (APPS.length ? ` · ${APPS.length} app${APPS.length>1?'s':''}` : '');
+  document.getElementById('appRail').innerHTML = APPS.map(Hub.card).join('');
+  if (!APPS.length) document.getElementById('appsBlock').remove();
+  const sorted = ONLYGAMES.slice().sort((a, b) => (a.status === 'live' ? 0 : 1) - (b.status === 'live' ? 0 : 1) || b.added.localeCompare(a.added));
   document.getElementById('rail').innerHTML = sorted.map(Hub.card).join('');
 </script>
 </body>
