@@ -17,6 +17,16 @@
           <rect x="188" y="96" width="56" height="9" rx="4.5" fill="${c}" opacity=".7"/>
           <rect x="188" y="114" width="68" height="0" rx="4.5"/></g>
         <g transform="translate(214 150) rotate(-35)"><rect x="0" y="-5" width="70" height="10" rx="3" fill="#facc15"/><path d="M70 -5l12 5-12 5z" fill="#fde68a"/><rect x="-8" y="-5" width="10" height="10" rx="2" fill="#f9a8d4"/></g>`,
+      guess: `
+        <g opacity=".16" fill="#fff"><circle cx="40" cy="30" r="56"/><circle cx="300" cy="190" r="60"/></g>
+        <rect x="34" y="34" width="150" height="122" rx="12" fill="#fff"/>
+        <path d="M60 128c10-34 22-52 36-52 18 0 14 40 34 40 12 0 18-18 24-30" fill="none" stroke="${c}" stroke-width="6" stroke-linecap="round"/>
+        <circle cx="150" cy="64" r="12" fill="#facc15"/>
+        <g font-family="Inter,system-ui,sans-serif" font-weight="700" font-size="13">
+          <rect x="196" y="44" width="96" height="28" rx="14" fill="#fff" opacity=".9"/><text x="210" y="63" fill="#71717a">a snake?</text>
+          <rect x="196" y="82" width="104" height="28" rx="14" fill="#fff" opacity=".9"/><text x="210" y="101" fill="#b45309">so close!</text>
+          <rect x="196" y="120" width="96" height="28" rx="14" fill="#dcfce7"/><text x="208" y="139" fill="#16a34a">✓ got it!</text>
+        </g>`,
       blocks: `
         <g fill="#fff">${[[60,60],[100,60],[100,100],[140,100],[200,80],[200,120],[240,120],[240,80]].map(([x,y],i)=>`<rect x="${x}" y="${y}" width="36" height="36" rx="7" opacity="${.35+i*.08}"/>`).join('')}</g>`,
       orbit: `

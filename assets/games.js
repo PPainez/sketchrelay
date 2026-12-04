@@ -21,15 +21,18 @@ window.GAMES = [
     added: '2026-12-03'
   },
   {
-    id: 'soon-1',
-    title: 'Next game',
-    tagline: 'Something new is in the works.',
-    description: '',
-    tags: [],
-    status: 'soon',
-    art: 'blocks',
+    id: 'doodle-dash',
+    title: 'Doodle Dash',
+    tagline: 'One draws, everyone races to guess.',
+    description: 'Take turns drawing a secret word while everyone else guesses in the chat. Faster guesses score more, with letter hints, 1,700+ words in 24 categories, and your own custom words.',
+    url: 'doodle-dash/',
+    players: '2–12 players',
+    time: '10–20 min',
+    tags: ['Multiplayer', 'Drawing', 'Guessing', 'Party'],
+    status: 'live',
+    art: 'guess',
     color: '#0d9488',
-    added: '2026-12-02'
+    added: '2026-12-04'
   },
   {
     id: 'soon-2',
