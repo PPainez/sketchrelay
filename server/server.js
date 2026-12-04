@@ -2,7 +2,23 @@
 // Fetches search, popular videos, video details, channels, playlists and comments from YouTube
 // (with youtubei.js) and returns small JSON for the Videos app. Playback stays on YouTube's player.
 import http from 'node:http';
-import { Innertube } from 'youtubei.js';
+import { Readable } from 'node:stream';
+import { Innertube, Platform } from 'youtubei.js';
+import { Jinter } from 'jintr';
+
+/* youtubei.js will not run YouTube's signature/throttle ("n") decipher script unless we supply a
+   JavaScript evaluator. We use jintr — a small, sandboxed JS interpreter — and expose only pure
+   built-ins (no Node eval, no process/require/fetch/filesystem). This runs once per video, then the
+   resulting URL is cached, so it is not on the per-byte path. */
+const SANDBOX_GLOBALS = { decodeURIComponent, encodeURIComponent, unescape, escape, parseInt, parseFloat, isNaN, isFinite, Object, Array, String, Number, Boolean, Math, JSON, RegExp, Error, TypeError, Date };
+Platform.load({
+  ...Platform.shim,
+  eval: (data) => {
+    const j = new Jinter();
+    for (const k in SANDBOX_GLOBALS) j.defineObject(k, SANDBOX_GLOBALS[k]);
+    return j.evaluate(`function __run(){\n${data.output}\n}\n__run();`);
+  }
+});
 
 const PORT = process.env.PORT || 10000;
 const ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean);
@@ -16,6 +32,36 @@ async function client() {
     ytBorn = Date.now(); ytErrors = 0;
   }
   return yt;
+}
+
+/* ---------- player client (for proxying playback: needs the deciphering player) ---------- */
+let ytp = null, ytpBorn = 0, ytpErrors = 0;
+async function playerClient() {
+  if (!ytp || Date.now() - ytpBorn > 4 * 3600e3 || ytpErrors > 5) {
+    ytp = await Innertube.create({ retrieve_player: true, generate_session_locally: true, location: REGION, lang: 'en' });
+    ytpBorn = Date.now(); ytpErrors = 0;
+  }
+  return ytp;
+}
+// Resolve a progressive (muxed audio+video) stream URL for an id. Cached, since getInfo is slow and
+// the URL is tied to this server's IP so it is safe to reuse from here.
+const streams = new Map();
+async function streamUrl(id) {
+  if (!/^[\w-]{11}$/.test(id)) { const e = new Error('Bad video id'); e.status = 400; throw e; }
+  const hit = streams.get(id);
+  if (hit && Date.now() < hit.exp) return hit;
+  const y = await playerClient();
+  const info = await y.getInfo(id);
+  if (info.basic_info && info.basic_info.is_live) { const e = new Error('Live streams cannot be proxied. Open on YouTube.'); e.status = 415; throw e; }
+  let fmt;
+  try { fmt = info.chooseFormat({ type: 'video+audio', quality: 'best', format: 'mp4' }); }
+  catch (e) { fmt = info.chooseFormat({ type: 'video+audio', quality: 'best' }); }
+  if (!fmt) { const e = new Error('No playable stream for this video.'); e.status = 415; throw e; }
+  const url = fmt.decipher(y.session.player);
+  const rec = { url, mime: fmt.mime_type || 'video/mp4', exp: Date.now() + 50 * 60e3 };
+  streams.set(id, rec);
+  if (streams.size > 1500) streams.delete(streams.keys().next().value);
+  return rec;
 }
 
 /* ---------- small caches ---------- */
@@ -173,10 +219,42 @@ function send(res, req, code, body, maxAge = 0) {
   res.end(JSON.stringify(body));
 }
 const server = http.createServer(async (req, res) => {
-  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET', 'Access-Control-Max-Age': '86400' }); return res.end(); }
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET', 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Max-Age': '86400' }); return res.end(); }
   const u = new URL(req.url, 'http://x'); const p = u.pathname.split('/').filter(Boolean).map(decodeURIComponent); const q = k => u.searchParams.get(k) || '';
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   if (p[0] === 'health' || !p.length) return send(res, req, 200, { ok: true, name: 'videos-server' });
+  // Playback proxy: /api/stream/<id> — fetch the real video bytes here and pipe them to the browser,
+  // forwarding Range so the player can seek. This is what makes playback run through this server.
+  if (p[0] === 'api' && p[1] === 'stream') {
+    const origin = req.headers.origin;
+    const allow = ORIGINS.includes('*') ? '*' : (ORIGINS.includes(origin) ? origin : ORIGINS[0]);
+    try {
+      const { url, mime } = await streamUrl(p[2]);
+      const up = await fetch(url, {
+        headers: {
+          range: req.headers.range || 'bytes=0-',
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
+        }
+      });
+      if (!up.ok && up.status !== 206) { ytpErrors++; return send(res, req, 502, { error: 'Upstream stream error ' + up.status }); }
+      const h = {
+        'Content-Type': up.headers.get('content-type') || mime,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': allow, 'Vary': 'Origin'
+      };
+      const len = up.headers.get('content-length'); if (len) h['Content-Length'] = len;
+      const cr = up.headers.get('content-range'); if (cr) h['Content-Range'] = cr;
+      res.writeHead(up.status, h);
+      if (!up.body) return res.end();
+      Readable.fromWeb(up.body).pipe(res).on('error', () => res.destroy());
+    } catch (e) {
+      ytpErrors++;
+      console.error('stream', p[2], e && e.message);
+      send(res, req, e.status || 502, { error: (e && e.message || 'Stream failed').slice(0, 200) });
+    }
+    return;
+  }
   if (p[0] !== 'api') return send(res, req, 404, { error: 'Not found' });
   if (limited(ip)) return send(res, req, 429, { error: 'Too many requests, slow down a little.' });
   try {
