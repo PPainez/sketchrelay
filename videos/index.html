@@ -360,7 +360,7 @@ async function pageWatch(id, list) {
   watchPlayer(hi, hosts, srcFor, id);
   let v = known;
   try { const full = await API.video(id); if (full) v = full; } catch (e) {}
-  if (!v.title) { const o = await API.oembed(id); if (o && o.title) v = { ...v, title: o.title, channelTitle: o.author_name }; }
+  if (!v.title || !v.channelId) { const o = await API.oembed(id); if (o && o.title) { const h = (o.author_url || '').match(/youtube\.com\/(@[\w.-]+|channel\/(UC[\w-]{22}))/); v = { ...v, title: v.title || o.title, channelTitle: v.channelTitle || o.author_name, channelId: v.channelId || (h ? (h[2] || h[1]) : null) }; } }
   if (S.route !== 'watch' || S.vid !== id) return;
   document.title = (v.title || 'Video') + ' · Videos';
   $('#wt').textContent = v.title || '';
@@ -384,6 +384,7 @@ async function pageWatch(id, list) {
   // side: more from this channel (or playlist)
   const side = $('#side');
   if (list && useSrv()) { $('#sideT').textContent = 'Playlist'; pager(side, p => API.playlistPage(list, p), x => videoCard(x, { noAvatar: true, list }), 'side'); }
+  else if (useSrv() && !(v.related && v.related.length) && v.channelId) { $('#sideT').textContent = 'More from ' + (v.channelTitle || 'this channel'); pager(side, p => API.channelVideos(v.channelId, p).then(r => ({ ...r, items: r.items.filter(x => x.id !== id).map(x => ({ channelTitle: v.channelTitle, channelId: v.channelId, ...x })) })), x => videoCard(x, { noAvatar: true }), 'side'); }
   else if (useSrv() && v.related && v.related.length) { $('#sideT').textContent = 'Up next'; v.related.forEach(r => seen.set(r.id, r)); side.innerHTML = v.related.filter(x => x.id !== id).map(x => videoCard(x, { noAvatar: true })).join(''); }
   else if (list && useApi()) { $('#sideT').textContent = 'Playlist'; pager(side, p => API.playlistItems(list, p, 25), x => videoCard(x, { noAvatar: true, list }), 'side'); }
   else if (ch && ch.uploads) { $('#sideT').textContent = 'More from ' + (ch.title || 'this channel'); pager(side, p => API.playlistItems(ch.uploads, p, 15).then(r => ({ ...r, items: r.items.filter(x => x.id !== id) })), x => videoCard(x, { noAvatar: true }), 'side'); }
@@ -392,7 +393,7 @@ async function pageWatch(id, list) {
   if (full()) {
     const c = $('#cmts');
     c.innerHTML = `<h2>Comments${v.comments ? ' · ' + fmtNum(v.comments) : ''}</h2><div class="chips"><button class="chip on" data-o="relevance">Top</button><button class="chip" data-o="time">Newest</button></div><div id="clist"></div>`;
-    const loadC = o => pager($('#clist'), p => API.comments(id, p, o), x => `<div class="cmt"><img loading="lazy" src="${esc(x.avatar)}" alt=""><div><div class="a">${x.authorChannel ? `<a href="#/channel/${esc(x.authorChannel)}">${esc(x.author)}</a>` : esc(x.author)}<span>${x.publishedText ? esc(x.publishedText) : ago(x.published)}</span></div><div class="t">${linkify(x.text)}</div><div class="l">👍 ${x.likesText != null ? esc(x.likesText || '0') : fmtNum(x.likes)}${x.replies ? ` · ${plural(x.replies, 'reply')}`.replace('replys', 'replies') : ''}</div></div></div>`, 'list').catch(() => {});
+    const loadC = o => pager($('#clist'), p => API.comments(id, p, o).catch(e => { if (!p) { c.innerHTML = '<h2>Comments</h2><div class="muted small">Comments aren\'t available for this video right now.</div>'; return { items: [] }; } throw e; }), x => `<div class="cmt"><img loading="lazy" src="${esc(x.avatar)}" alt=""><div><div class="a">${x.authorChannel ? `<a href="#/channel/${esc(x.authorChannel)}">${esc(x.author)}</a>` : esc(x.author)}<span>${x.publishedText ? esc(x.publishedText) : ago(x.published)}</span></div><div class="t">${linkify(x.text)}</div><div class="l">👍 ${x.likesText != null ? esc(x.likesText || '0') : fmtNum(x.likes)}${x.replies ? ` · ${plural(x.replies, 'reply')}`.replace('replys', 'replies') : ''}</div></div></div>`, 'list').catch(() => {});
     c.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { c.querySelectorAll('[data-o]').forEach(x => x.classList.toggle('on', x === b)); loadC(b.dataset.o); });
     loadC('relevance');
   }
