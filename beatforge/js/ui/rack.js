@@ -142,6 +142,8 @@ export function initRack(app) {
       { label: 'Next color', fn: () => { ch.color = COLORS[(COLORS.indexOf(ch.color) + 1) % COLORS.length]; app.commit('chan'); } },
       { label: 'Clone', fn: () => app.cloneChannel(ch.id) },
       { label: 'Route to free mixer track', fn: () => app.linkFreeInsert(ch.id) },
+      { label: 'Move to its own pattern', fn: () => app.extractChannel(ch.id) },
+      ch.type === 'slicer' ? { label: 'Slices → separate channels', fn: () => app.slicesToChannels(ch.id) } : null,
       '-',
       { label: 'Fill every 2 steps', fn: () => fill(2) }, { label: 'Fill every 4 steps', fn: () => fill(4) }, { label: 'Fill every 8 steps', fn: () => fill(8) },
       { label: 'Clear notes in this pattern', fn: () => { delete pat.notes[ch.id]; app.commit('notes'); } },

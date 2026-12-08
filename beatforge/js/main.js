@@ -1,5 +1,5 @@
 // main.js — BeatForge Studio bootstrap: app state, history, persistence, top bar, keyboard/MIDI, file import/export.
-import { $, h, uid, knob, numbox, select, toggle, popup, toast, setHintEl, hint, download, isTyping, askText, debounce } from './util.js';
+import { $, h, uid, knob, numbox, select, toggle, popup, toast, setHintEl, hint, download, isTyping, askText, debounce, noteName } from './util.js';
 import { Engine, renderProject, encodeWav } from './engine.js';
 import { analyze, makeSlices, sliceNotes, cut } from './slicer.js';
 import { buildFactory } from './kits.js';
@@ -145,6 +145,70 @@ app.slicerExport = async (ch, what) => {
   app.emit('samples'); toast(`Saved ${out.length} sample${out.length > 1 ? 's' : ''} to My Samples/${what === 'slices' ? 'Slices' : 'Loops'}`);
   return out;
 };
+/* ---- splitting patterns (FL: Split by channel) ---- */
+// First track at or below `from` that is empty over [start, start+len); adds tracks if needed.
+function freeTrack(from, start, len, taken) {
+  const T = app.p.playlist.tracks;
+  for (let i = from; ; i++) {
+    if (i >= T.length) T.push({ name: 'Track ' + (T.length + 1), mute: false });
+    const busy = app.p.playlist.clips.some(c => c.track === i && c.start < start + len && c.start + c.len > start) || taken.some(c => c.track === i && c.start < start + len && c.start + c.len > start);
+    if (!busy) return i;
+  }
+}
+// Put the new patterns where the original's clips were, stacked on free tracks.
+function replaceClips(patId, newPats, keepOriginal) {
+  const old = app.p.playlist.clips.filter(c => c.kind === 'pattern' && c.ref === patId);
+  if (!keepOriginal) app.p.playlist.clips = app.p.playlist.clips.filter(c => !old.includes(c));
+  const added = [];
+  for (const c of old) {
+    let tr = keepOriginal ? c.track + 1 : c.track;
+    for (const np of newPats) { const t = freeTrack(tr, c.start, c.len, added); added.push({ id: uid(), kind: 'pattern', ref: np.id, track: t, start: c.start, len: c.len, off: c.off || 0 }); tr = t + 1; }
+  }
+  app.p.playlist.clips.push(...added);
+  return old.length;
+}
+app.splitPattern = (patId = app.p.cur, mode = 'channel') => {
+  const src = getPat(app.p, patId); if (!src) return;
+  const groups = [];
+  for (const ch of app.p.channels) {
+    const ns = src.notes[ch.id]; if (!ns?.length) continue;
+    if (mode === 'note') {
+      const keys = [...new Set(ns.map(n => n.k))].sort((a, b) => a - b);
+      for (const k of keys) groups.push({ ch, label: ch.name + (keys.length > 1 ? ' ' + noteName(k) : ''), notes: ns.filter(n => n.k === k) });
+    } else groups.push({ ch, label: ch.name, notes: ns });
+  }
+  if (groups.length < 2) { toast(mode === 'note' ? 'Only one note in this pattern — nothing to split' : 'Only one channel in this pattern — nothing to split'); return; }
+  const made = groups.map(g => ({ id: uid(), name: src.name + ' - ' + g.label, steps: src.steps, color: g.ch.color, notes: { [g.ch.id]: g.notes.map(n => ({ ...n })) } }));
+  const at = app.p.patterns.indexOf(src) + 1; app.p.patterns.splice(at, 0, ...made);
+  const nClips = replaceClips(patId, made, false);
+  app.p.cur = made[0].id; app.commit('patterns');
+  toast(`Split “${src.name}” into ${made.length} patterns` + (nClips ? ` · playlist updated (${nClips} clip${nClips > 1 ? 's' : ''})` : ''), 3200);
+};
+app.extractChannel = (chId, patId = app.p.cur) => {
+  const src = getPat(app.p, patId), ch = app.chan(chId); if (!src || !ch || !src.notes[chId]?.length) { toast('That channel has no notes in this pattern'); return; }
+  const np = { id: uid(), name: src.name + ' - ' + ch.name, steps: src.steps, color: ch.color, notes: { [chId]: src.notes[chId] } };
+  delete src.notes[chId];
+  app.p.patterns.splice(app.p.patterns.indexOf(src) + 1, 0, np);
+  replaceClips(patId, [np], true);
+  app.commit('patterns'); toast(`Moved ${ch.name} to “${np.name}”`);
+};
+// Loop Slicer: turn each slice into its own sampler channel, playing on the same steps.
+app.slicesToChannels = async chId => {
+  const ch = app.chan(chId); if (!ch || ch.type !== 'slicer' || !ch.params.slices.length) return;
+  const p = ch.params, pat = app.pat(), beat = 60 / p.bpm;
+  const ids = await app.slicerExport(ch, 'slices'); if (!ids?.length) return;
+  const ticks = p.slices.map(t => Math.round((t - p.start) / beat * 96));
+  const used = new Map(); // slice index -> channel
+  (pat.notes[ch.id] || []).forEach(n => { const i = ((n.k - 60) % ids.length + ids.length) % ids.length; if (!used.has(i)) used.set(i, []); used.get(i).push(n); });
+  if (!used.size) ticks.forEach((t, i) => used.set(i, [{ t, d: (ticks[i + 1] ?? p.bars * 384) - t, k: 60 + i, v: 0.8 }]));
+  for (const [i, ns] of [...used.entries()].sort((a, b) => a[0] - b[0])) {
+    const nc = app.addSamplerChannel(ids[i], { quiet: true });
+    nc.name = ch.name + ' ' + String(i + 1).padStart(2, '0'); nc.color = ch.color; nc.params.oneshot = 0; nc.params.release = Math.max(0.01, p.rel);
+    pat.notes[nc.id] = ns.map(n => ({ t: n.t, d: n.d, k: 60, v: n.v }));
+  }
+  delete pat.notes[ch.id]; ch.mute = true;
+  app.commit('channels'); toast(`Made ${used.size} channels from the slices (the slicer is muted)`, 3200);
+};
 app.linkFreeInsert = id => { const ch = app.chan(id); if (ch) { link(ch); app.commit('chan'); } };
 app.addFxToSelected = type => { const ch = app.chan(app.p.sel); const i = ch?.mixer || 0; const k = app.p.mixer[i].fx.findIndex(x => !x); if (k < 0) { toast('No free FX slot on that track'); return; } app.p.mixer[i].fx[k] = { type, on: true, mix: 1, params: fxDefaults(type) }; app.commit('mixer'); app.views.mixer.select(i); app.showWin('mixer'); app.openFx(i, k); };
 app.newPattern = () => { const p = newPattern(app.p); app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
@@ -212,7 +276,8 @@ function buildTop() {
     { label: 'New pattern', fn: app.newPattern }, { label: 'Clone pattern', fn: app.clonePattern },
     { label: 'Rename…', fn: async () => { const n = await askText('Pattern name', app.pat().name); if (n) { app.pat().name = n; app.commit('patterns'); } } },
     { label: 'Next color', fn: () => { const p = app.pat(); p.color = COLORS[(COLORS.indexOf(p.color) + 1) % COLORS.length]; app.commit('patterns'); } },
-    { label: 'Delete pattern', fn: app.deletePattern }
+    '-', { label: 'Split by channel', fn: () => app.splitPattern(app.p.cur, 'channel') }, { label: 'Split by note', fn: () => app.splitPattern(app.p.cur, 'note') },
+    '-', { label: 'Delete pattern', fn: app.deletePattern }
   ]);
   const prevP = h('button', { class: 'tbtn pat-step', title: 'Previous pattern' }, '‹'), nextP = h('button', { class: 'tbtn pat-step', title: 'Next pattern' }, '›'), addP = h('button', { class: 'tbtn', title: 'New pattern' }, '＋');
   const stepPat = d => { const a = app.p.patterns, i = a.findIndex(p => p.id === app.p.cur); app.p.cur = a[(i + d + a.length) % a.length].id; app.touch('pattern'); };

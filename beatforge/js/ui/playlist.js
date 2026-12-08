@@ -154,6 +154,8 @@ export function initPlaylist(app) {
       pat ? { label: 'Open in channel rack', fn: () => { app.p.cur = pat.id; app.touch('pattern'); app.showWin('rack'); } } : null,
       pat ? { label: 'Rename pattern…', fn: async () => { const n = await askText('Pattern name', pat.name); if (n) { pat.name = n; app.commit('patterns'); } } } : null,
       pat ? { label: 'Next color', fn: () => { pat.color = COLORS[(COLORS.indexOf(pat.color) + 1) % COLORS.length]; app.commit('patterns'); } } : null,
+      pat ? { label: 'Split by channel', fn: () => app.splitPattern(pat.id, 'channel') } : null,
+      pat ? { label: 'Split by note', fn: () => app.splitPattern(pat.id, 'note') } : null,
       au ? { label: 'Edit automation…', fn: () => app.openAutomation(au.id) } : null,
       cl.kind === 'audio' ? { label: 'Open audio channel', fn: () => app.openChannel(cl.ref) } : null,
       cl.kind !== 'audio' ? { label: 'Make unique', fn: () => makeUnique(cl) } : null,

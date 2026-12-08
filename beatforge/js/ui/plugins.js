@@ -287,7 +287,8 @@ export function initPlugins(app) {
           h('button', { class: 'btn sm pri', onclick: () => app.slicerPattern(ch) }, 'Make pattern'), autoT,
           h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'loop') }, 'Save loop'),
           h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'tempo') }, 'Save at project BPM'),
-          h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'slices') }, 'Save slices'))),
+          h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'slices') }, 'Save slices'),
+          h('button', { class: 'btn sm', title: 'Turn each slice into its own sampler channel (a drum kit from your loop)', onclick: () => app.slicesToChannels(ch.id) }, 'Slices → channels'))),
       h('div', { class: 'fx-tip' }, 'Orange handles = loop start/end (dragging them retunes the BPM) · green lines = slices: drag to move, double-click to add, right-click to remove · click a slice to hear it. “Slices” keeps the pitch at any tempo; “Resample” speeds the whole loop up or down like a record.'));
   }
 
