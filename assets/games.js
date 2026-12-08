@@ -3,7 +3,7 @@
    status: "live" (playable) or "soon" (shows as coming soon)
    art: one of the built-in cover styles in hub.js (sketch, guess, video, beat, blocks, orbit, maze, cards)
    kind: 'app' puts it in the Apps section instead of Games
-   hidden: true keeps it off the hub until Admin is unlocked (top-right Admin button)
+   hidden: true keeps it off the hub
    ============================================================ */
 window.HUB_NAME = 'Game Hub';
 
@@ -34,35 +34,6 @@ window.GAMES = [
     status: 'live',
     art: 'guess',
     color: '#0d9488',
-    added: '2026-12-04'
-  },
-  {
-    id: 'videos',
-    kind: 'app',
-    title: 'Videos',
-    tagline: 'Search and watch YouTube videos.',
-    description: 'Search, trending, channels, playlists, comments, subscriptions and watch history. Videos play through YouTube\'s official player.',
-    url: 'videos/',
-    players: 'App',
-    tags: ['App', 'Video'],
-    status: 'live',
-    art: 'video',
-    color: '#e11d48',
-    added: '2026-12-04'
-  },
-  {
-    id: 'beatforge',
-    kind: 'app',
-    hidden: true,
-    title: 'BeatForge',
-    tagline: 'A full music studio in your browser.',
-    description: 'Channel rack, piano roll, playlist, 24-track mixer with effects, Wavecraft and Zenith synths, factory drum kits, sample/folder import and WAV export — all in the browser.',
-    url: 'beatforge/',
-    players: 'App',
-    tags: ['App', 'Music'],
-    status: 'live',
-    art: 'beat',
-    color: '#ff8c2b',
     added: '2026-12-04'
   },
   {
