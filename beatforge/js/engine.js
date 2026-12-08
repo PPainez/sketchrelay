@@ -61,7 +61,6 @@ class Strip {
   wire() {
     this.input.disconnect(); for (const s of this.slots) if (s) s.output.disconnect();
     // Asleep = effects detached (nothing has played through this insert for a while), so delays/reverbs cost nothing.
-    for (const s of this.slots) if (s) s.input.disconnect();
     let prev = this.input; if (this.awake) for (const s of this.slots) { if (!s) continue; prev.connect(s.input); prev = s.output; }
     prev.connect(this.wide ? this.wIn : this.pan);
   }
