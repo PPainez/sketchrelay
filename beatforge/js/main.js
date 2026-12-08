@@ -15,6 +15,7 @@ import { initPlaylist } from './ui/playlist.js';
 import { initMixer } from './ui/mixer.js';
 import { initPlugins } from './ui/plugins.js';
 import { initAutomation } from './ui/autoedit.js';
+import { renderHome, homeGet, homePut, projectDialog, summarize, PROJECT_COLORS } from './home.js';
 
 const PKEY = 'bf_project_v2';
 const bus = new EventTarget();
@@ -35,7 +36,7 @@ function restore(s) { app.p = normalizeProject(JSON.parse(s)); app.engine.graph.
 app.undo = () => { if (hi > 0) { hi--; restore(hist[hi]); hint('Undo'); } };
 app.redo = () => { if (hi < hist.length - 1) { hi++; restore(hist[hi]); hint('Redo'); } };
 const save = debounce(() => { try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* quota */ } }, 700);
-function loadProject(p) { app.p = normalizeProject(p); app.engine.graph.reconcile(app.p); hist = []; hi = -1; pushHist(); app.emit('change', 'all'); save(); }
+function loadProject(p, homeId = null) { app.homeId = homeId; if (homeId) localStorage.setItem('bf_home_id', homeId); else localStorage.removeItem('bf_home_id'); app.p = normalizeProject(p); app.engine.graph.reconcile(app.p); hist = []; hi = -1; pushHist(); app.emit('change', 'all'); save(); }
 
 /* ---------------- samples & import ---------------- */
 const AUDIO_RE = /\.(wav|mp3|ogg|oga|flac|aif|aiff|m4a|aac|webm|opus)$/i;
@@ -342,11 +343,16 @@ function buildTop() {
   fileBtn.onclick = e => {
     const r = fileBtn.getBoundingClientRect();
     popup(r.left, r.bottom + 2, [
-      { label: 'New project', fn: async () => { if (confirm('Start a new project? Unsaved changes in this one will be lost (save to a file first if you want to keep it).')) { app.engine.stop(); loadProject(newProject(app.samples, false)); } } },
+      { label: '⌂ Home (your projects)', fn: goHome },
+      { label: 'Save to Home', key: 'Ctrl+S', fn: () => saveToHome() },
+      { label: 'Save a copy to Home…', fn: () => saveToHome(true) },
+      { label: 'Name, folder & color…', fn: editHomeInfo },
+      '-',
+      { label: 'New project', fn: async () => { if (confirm('Start a new project? Unsaved changes in this one will be lost (press Ctrl+S first to save it to Home).')) { app.engine.stop(); loadProject(newProject(app.samples, false)); } } },
       { label: 'New project with demo beat', fn: () => { if (confirm('Replace the current project with the demo beat?')) { app.engine.stop(); loadProject(newProject(app.samples, true)); } } },
       '-',
       { label: 'Open project file…', key: '', fn: () => projIn.click() },
-      { label: 'Save project file…', key: 'Ctrl+S', fn: saveProjectFile },
+      { label: 'Download project file…', key: 'Ctrl+Shift+S', fn: saveProjectFile },
       '-',
       { label: 'Export song as WAV', fn: () => exportWav('song') },
       { label: 'Export current pattern as WAV (4 loops)', fn: () => exportWav('pat') },
@@ -408,7 +414,7 @@ function buildTop() {
   const winBtn = (id, label, key) => { const b = h('button', { class: 'wbtn', title: label + (key ? ' (' + key + ')' : ''), dataset: { w: id } }, label); b.onclick = () => app.showWin(id); return b; };
   top.append(
     h('div', { class: 'tb-row' },
-      h('div', { class: 'logo' }, 'Beat', h('b', null, 'Forge')), fileBtn, editBtn, projIn, midiIn,
+      h('div', { class: 'logo home-link', title: 'Back to Home (your projects)', onclick: goHome }, 'Beat', h('b', null, 'Forge')), fileBtn, editBtn, projIn, midiIn,
       h('div', { class: 'tb-group' }, patBtn, songBtn), h('div', { class: 'tb-group' }, play, stop, rec, metro),
       h('div', { class: 'tb-group col' }, tempo, h('span', { class: 'tb-l' }, 'BPM')), tapB, time,
       h('div', { class: 'tb-group' }, prevP, patSel, nextP, addP, patMenu),
@@ -433,6 +439,28 @@ function buildTop() {
 /* ---------------- project files & export ---------------- */
 const ab2b64 = ab => { const u = new Uint8Array(ab); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 const b642ab = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; };
+// ---- saving to the Home screen (this browser's storage) ----
+async function saveToHome(asNew = false) {
+  let rec = !asNew && app.homeId ? await homeGet(app.homeId).catch(() => null) : null;
+  if (!rec) {
+    const v = await projectDialog(asNew ? 'Save a copy to Home' : 'Save to Home', { name: app.p.name && app.p.name !== 'Untitled' ? app.p.name : 'My beat', color: PROJECT_COLORS[Math.floor(Math.random() * PROJECT_COLORS.length)] });
+    if (!v) return false;
+    rec = { id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now(), ...v };
+    app.p.name = v.name; app.emit('change', 'name');
+  }
+  rec.name = app.p.name || rec.name; rec.data = JSON.parse(JSON.stringify(app.p)); rec.summary = summarize(app.p); rec.updated = Date.now();
+  try { await homePut(rec); } catch (e) { toast('Couldn’t save: ' + e.message); return false; }
+  app.homeId = rec.id; localStorage.setItem('bf_home_id', rec.id); toast('Saved “' + rec.name + '” to Home'); return true;
+}
+app.saveToHome = saveToHome;
+async function editHomeInfo() {
+  const rec = app.homeId ? await homeGet(app.homeId).catch(() => null) : null;
+  if (!rec) { saveToHome(); return; }
+  const v = await projectDialog('Project name, folder & color', rec); if (!v) return;
+  Object.assign(rec, v); app.p.name = v.name; app.commit('name'); rec.data = JSON.parse(JSON.stringify(app.p)); rec.summary = summarize(app.p); rec.updated = Date.now(); await homePut(rec); toast('Updated');
+}
+function goHome() { app.engine.stop(); try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* */ } location.reload(); }
+app.goHome = goHome;
 async function saveProjectFile() {
   const used = new Set(app.p.channels.map(c => c.sampleId).filter(id => id?.startsWith('u:')));
   for (const m of app.p.mixer) for (const f of m.fx) if (f?.params?.ir?.startsWith?.('u:')) used.add(f.params.ir);
@@ -494,7 +522,7 @@ function keys() {
     if (e.code === 'Space') { e.preventDefault(); app.engine.toggle(); return; }
     if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); app.undo(); return; }
     if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); app.redo(); return; }
-    if (ctrl && k === 's') { e.preventDefault(); saveProjectFile(); return; }
+    if (ctrl && k === 's') { e.preventDefault(); if (e.shiftKey) saveProjectFile(); else saveToHome(); return; }
     const F = { F5: 'playlist', F6: 'rack', F7: 'piano', F8: 'browser', F9: 'mixer' }; if (F[e.key]) { e.preventDefault(); app.showWin(F[e.key]); return; }
     if (app.activeWin === 'browser' && !document.body.classList.contains('nobrowser')) { if (app.views.browser.keys(e)) { e.preventDefault(); return; } }
     else { const w = app.activeWin && getWin(app.activeWin); if (w?.keys && w.isOpen() && w.keys(e)) { e.preventDefault(); return; } }
@@ -505,19 +533,24 @@ function keys() {
 }
 
 /* ---------------- boot ---------------- */
-async function boot() {
-  const msg = $('#bootMsg'), btn = $('#bootBtn');
-  btn.disabled = true; msg.textContent = 'Starting audio engine…';
+let booting = false;
+async function boot(start = { kind: 'continue' }) {
+  if (booting) return; booting = true;
+  const msg = $('#bootMsg'); document.body.classList.add('booting'); msg.textContent = 'Starting audio engine…';
   app.engine = new Engine(app);
-  try { await app.engine.init(); } catch (e) { msg.textContent = 'Your browser blocked the audio engine: ' + e.message; btn.disabled = false; return; }
+  try { await app.engine.init(); } catch (e) { msg.textContent = 'Your browser blocked the audio engine: ' + e.message; booting = false; document.body.classList.remove('booting'); return; }
   msg.textContent = 'Building factory sounds…';
   const fac = await buildFactory(app.engine.ctx.sampleRate, (i, n) => { msg.textContent = `Building factory sounds… ${Math.round(i / n * 100)}%`; });
   for (const s of fac) app.samples.set(s.id, s);
   msg.textContent = 'Loading your samples…'; await loadUserSamples();
-  let p = null; try { p = JSON.parse(localStorage.getItem(PKEY)); } catch { p = null; }
+  let p = null;
+  if (start.kind === 'continue') { try { p = JSON.parse(localStorage.getItem(PKEY)); } catch { p = null; } app.homeId = localStorage.getItem('bf_home_id') || null; }
+  else if (start.kind === 'rec') { p = start.rec.data; app.homeId = start.rec.id; }
+  else { p = newProject(app.samples, !!start.demo); app.homeId = null; }
+  if (app.homeId) localStorage.setItem('bf_home_id', app.homeId); else localStorage.removeItem('bf_home_id');
   app.p = normalizeProject(p && p.v === 2 ? p : newProject(app.samples, true));
   app.engine.build(); pushHist();
-  $('#boot').remove(); $('#app').hidden = false; if (localStorage.getItem('bf_lite') === '1') document.body.classList.add('lite');
+  $('#boot').remove(); $('#app').hidden = false; document.body.classList.remove('booting'); if (localStorage.getItem('bf_lite') === '1') document.body.classList.add('lite');
   const tb = buildTop();
   initWindows(app, $('#desk'));
   app.views.browser = initBrowser(app);
@@ -553,6 +586,19 @@ async function boot() {
   document.addEventListener('visibilitychange', () => app.kick());
   for (const ev of ['change', 'transport', 'wins']) app.on(ev, () => app.kick());
   app.kick(1000);
+  if (start.kind === 'file') openProjectFile(start.file);
   window.addEventListener('beforeunload', () => { try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* */ } });
 }
-$('#bootBtn').addEventListener('click', boot);
+// ---- Home screen (shown first; picking something starts the studio) ----
+{
+  let last = null; try { const lp = JSON.parse(localStorage.getItem(PKEY)); if (lp?.v === 2) last = lp.name && lp.name !== 'Untitled' ? lp.name : ''; } catch { /* */ }
+  renderHome($('#home'), {
+    lastName: last, status: h('div', { id: 'bootMsg' }, ''),
+    actions: {
+      continueLast: () => boot({ kind: 'continue' }),
+      newProject: demo => boot({ kind: 'new', demo }),
+      open: rec => boot({ kind: 'rec', rec }),
+      openFile: file => boot({ kind: 'file', file })
+    }
+  });
+}
