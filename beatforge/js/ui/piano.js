@@ -3,7 +3,7 @@ import { h, select, fitCanvas, rrect, noteName, isBlack, clamp, hint, popup, NOT
 import { win } from './windows.js';
 import { STEP, BEAT, BAR, patLen } from '../state.js';
 import { SCALES, chordName, PROGRESSIONS, progression, riff } from '../theory.js';
-import { toggle, toast } from '../util.js';
+import { toggle, toast, knob } from '../util.js';
 
 const SNAPS = [['Bar', BAR], ['Beat', BEAT], ['1/2 beat', 48], ['Step (1/4 beat)', STEP], ['1/2 step', 12], ['1/3 beat', 32], ['1/6 beat', 16], ['None', 1]];
 const CHORDS = { 'No chord': [0], Major: [0, 4, 7], Minor: [0, 3, 7], Dim: [0, 3, 6], Aug: [0, 4, 8], Sus2: [0, 2, 7], Sus4: [0, 5, 7], Maj7: [0, 4, 7, 11], Min7: [0, 3, 7, 10], Dom7: [0, 4, 7, 10], Min9: [0, 3, 7, 10, 14], Maj9: [0, 4, 7, 11, 14], Power: [0, 7, 12] };
@@ -28,7 +28,7 @@ export function initPiano(app) {
     select(NOTES.map((n, i) => [n, i]), 0, v => { st.root = +v; dirty(); }, 'sm'),
     select(Object.keys(SCALES), 'No scale', v => { st.scale = v; dirty(); }, 'sm'),
     h('button', { class: 'tbtn', title: 'Zoom out', onclick: () => zoom(0.8) }, '－'), h('button', { class: 'tbtn', title: 'Zoom in', onclick: () => zoom(1.25) }, '＋'));
-  const cv = h('canvas', { class: 'pr-cv' }); W.body.append(cv); W.body.classList.add('cvwrap');
+  const cv = h('canvas', { class: 'pr-cv' }), phEl = h('div', { class: 'phl', hidden: true }); W.body.append(cv, phEl); W.body.classList.add('cvwrap');
 
   const ch = () => app.chan(st.ch);
   const pat = () => app.pat();
@@ -89,13 +89,12 @@ export function initPiano(app) {
       if (nw > 26 && st.rh >= 11) { c.fillStyle = 'rgba(0,0,0,.65)'; c.font = '10px system-ui'; c.fillText(noteName(n.k), x + 4, y + st.rh - 4); }
     }
     if (st.mode === 'select' && st.box) { const b = st.box; c.fillStyle = 'rgba(120,170,255,.15)'; c.strokeStyle = '#8ab4ff'; c.fillRect(b.x, b.y, b.w, b.h); c.strokeRect(b.x + 0.5, b.y + 0.5, b.w, b.h); }
-    const ph = app.patternPlayhead(p.id, pos); if (ph != null) { c.fillStyle = '#7dffa1'; c.fillRect(Math.round(gx(ph)), RH, 2, GH); }
+
     { const cn = st.sel.size > 1 ? chordName([...st.sel].map(n => n.k)) : ''; if (st.chordEl.textContent !== cn) st.chordEl.textContent = cn; }
     c.restore();
     // ruler
     c.fillStyle = '#14181d'; c.fillRect(0, 0, w, RH); c.fillStyle = '#9aa4b1'; c.font = '11px system-ui';
     for (let t = Math.floor(t0 / BAR) * BAR; t <= t1; t += BAR) { const x = gx(t); if (x < KW) continue; c.fillRect(x, RH - 8, 1, 8); c.fillText(String(t / BAR + 1), x + 3, 14); }
-    if (ph != null) { const x = gx(ph); c.fillStyle = '#7dffa1'; c.beginPath(); c.moveTo(x - 5, RH - 8); c.lineTo(x + 5, RH - 8); c.lineTo(x, RH); c.fill(); }
     // keyboard
     c.save(); c.beginPath(); c.rect(0, RH, KW, GH); c.clip();
     for (let k = kTop; k >= kBot; k--) {
@@ -141,7 +140,7 @@ export function initPiano(app) {
   });
   cv.addEventListener('pointermove', e => {
     const { r } = dims(); const x = e.clientX - r.left, y = e.clientY - r.top;
-    if (!drag) { const n = y > RH && x > KW ? hit(x, y) : null; cv.style.cursor = n && x > gx(n.t + n.d) - 6 ? 'ew-resize' : n ? 'move' : 'default'; if (n) hint(noteName(n.k) + ' · velocity ' + Math.round(n.v * 100) + '%'); return; }
+    if (!drag) { const n = y > RH && x > KW ? hit(x, y) : null; cv.style.cursor = n && x > gx(n.t + n.d) - 6 ? 'ew-resize' : n ? 'move' : 'default'; if (n) hint(noteName(n.k) + ' · velocity ' + Math.round(n.v * 100) + '%' + (n.pn ? ' · pan ' + (n.pn < 0 ? Math.round(-n.pn * 100) + 'L' : Math.round(n.pn * 100) + 'R') : '') + (n.fp ? ' · ' + (n.fp > 0 ? '+' : '') + n.fp + ' ct' : '')); return; }
     if (drag.mode === 'key') { const k = keyAt(y); if (k !== drag.k) { app.engine.liveOff(st.ch, drag.id); drag.k = k; st.held = k; drag.id = app.engine.liveOn(st.ch, k, 0.8); dirty(); } return; }
     if (drag.mode === 'vel') { velAt(x, y); return; }
     if (drag.mode === 'erase') { const n = hit(x, y); if (n) del([n]); return; }
@@ -186,6 +185,7 @@ export function initPiano(app) {
       { label: 'Arpeggiate chords (up)', fn: op(a => arp(a, 'up')) },
       { label: 'Arpeggiate chords (up-down)', fn: op(a => arp(a, 'updown')) },
       { label: 'Strum chords', fn: op(a => { const g = groups(a); for (const ns of g) ns.sort((x, y) => x.k - y.k).forEach((n, i) => { n.t += i * 4; n.d = Math.max(6, n.d - i * 4); }); }) },
+      { label: 'Randomize… (velocity, pan, pitch, timing)', key: 'Alt+R', fn: () => randomizer() },
       { label: 'Randomize velocity', fn: op(a => a.forEach(n => { n.v = clamp(n.v + (Math.random() - 0.5) * 0.35, 0.15, 1); })) },
       { label: 'Humanize timing', fn: op(a => a.forEach(n => { n.t = Math.max(0, n.t + Math.round((Math.random() - 0.5) * 6)); })) },
       { label: 'Flip horizontally', fn: op(a => { const s0 = Math.min(...a.map(n => n.t)), e0 = Math.max(...a.map(n => n.t + n.d)); a.forEach(n => { n.t = s0 + (e0 - (n.t + n.d)); }); }) },
@@ -249,6 +249,38 @@ export function initPiano(app) {
       for (let t = t0, i = 0; t < t0 + dur; t += stp, i++) { const nn = { t, d: Math.min(stp, t0 + dur - t), k: seq[i % seq.length], v }; arr.push(nn); st.sel.add(nn); }
     }
   }
+  // Randomizer (Alt+R): live-previewed random velocity / pan / fine pitch / timing / length on the selection (or all notes).
+  function randomizer() {
+    if (document.querySelector('.dlg.rnd')) { reroll?.(); return; }
+    const a = st.sel.size ? [...st.sel] : notes(); if (!a.length) { toast('No notes to randomize'); return; }
+    const orig = a.map(n => ({ v: n.v, pn: n.pn, fp: n.fp, t: n.t, d: n.d })), amt = st.rnd ||= { vel: 0.5, pan: 0, fine: 0, time: 0, len: 0 };
+    let seeds; const roll = () => { seeds = a.map(() => Array.from({ length: 5 }, () => Math.random() * 2 - 1)); };
+    const put = () => {
+      a.forEach((n, i) => {
+        const o = orig[i], r = seeds[i];
+        n.v = clamp(o.v + r[0] * amt.vel * 0.7, 0.05, 1);
+        const pn = clamp((o.pn || 0) + r[1] * amt.pan, -1, 1); if (Math.abs(pn) < 0.005) delete n.pn; else n.pn = Math.round(pn * 100) / 100;
+        const fp = Math.round((o.fp || 0) + r[2] * amt.fine * 100); if (!fp) delete n.fp; else n.fp = fp;
+        n.t = Math.max(0, Math.round(o.t + r[3] * amt.time * STEP / 2));
+        n.d = Math.max(3, Math.round(o.d * (1 + r[4] * amt.len * 0.6)));
+      });
+      app.touch('notes-live'); dirty();
+    };
+    roll();
+    const close = keep => { ov.remove(); removeEventListener('keydown', kd, true); reroll = null; if (keep) app.commit('notes'); else { a.forEach((n, i) => { Object.assign(n, orig[i]); if (orig[i].pn == null) delete n.pn; if (orig[i].fp == null) delete n.fp; }); app.touch('notes'); } };
+    reroll = () => { roll(); put(); };
+    const K = (k, label, unit) => knob({ label, min: 0, max: 1, def: 0, value: amt[k], unit, size: 40, onInput: v => { amt[k] = v; put(); }, onCommit: () => {} });
+    const ov = h('div', { class: 'dlg-ov clear' }, h('div', { class: 'dlg rnd' },
+      h('div', { class: 'dlg-t' }, 'Randomize ' + a.length + (st.sel.size ? ' selected' : '') + ' note' + (a.length > 1 ? 's' : '')),
+      h('div', { class: 'rnd-k' }, K('vel', 'Velocity', '%'), K('pan', 'Pan', '%'), K('fine', 'Fine pitch', '%'), K('time', 'Timing', '%'), K('len', 'Length', '%')),
+      h('div', { class: 'fx-tip' }, 'Turn a knob up to add more randomness. Press Alt+R again (or Re-roll) for new random values.'),
+      h('div', { class: 'dlg-b' }, h('button', { class: 'btn', onclick: () => reroll() }, '🎲 Re-roll'), h('span', { style: { flex: 1 } }),
+        h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'), h('button', { class: 'btn pri', onclick: () => close(true) }, 'Apply'))));
+    const kd = e => { if (e.target?.closest?.('.typein') || /INPUT|TEXTAREA|SELECT/.test(e.target?.tagName || '')) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); } else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(true); } else if (e.altKey && e.code === 'KeyR') { e.preventDefault(); e.stopPropagation(); reroll(); } };
+    addEventListener('keydown', kd, true); ov.addEventListener('pointerdown', e => { if (e.target === ov) close(true); });
+    document.body.append(ov); put();
+  }
+  let reroll = null;
   function quantize() { const a = st.sel.size ? [...st.sel] : notes(); for (const n of a) n.t = Math.max(0, snapR(n.t)); app.commit('notes'); }
   cv.addEventListener('wheel', e => {
     e.preventDefault(); const { r } = dims();
@@ -264,6 +296,7 @@ export function initPiano(app) {
     if (e.key === 'Delete' || e.key === 'Backspace') { del([...st.sel]); app.commit('notes'); return true; }
     if (ctrl && e.key.toLowerCase() === 'a') { a.forEach(n => st.sel.add(n)); dirty(); return true; }
     if (ctrl && e.key.toLowerCase() === 'q') { quantize(); return true; }
+    if (e.altKey && e.code === 'KeyR') { e.preventDefault(); randomizer(); return true; }
     if (ctrl && e.key.toLowerCase() === 'c') { st.clip = [...st.sel].map(n => ({ ...n })); return true; }
     if (ctrl && (e.key.toLowerCase() === 'v' || e.key.toLowerCase() === 'd' || e.key.toLowerCase() === 'b')) {
       const src = e.key.toLowerCase() === 'v' ? st.clip : [...st.sel].map(n => ({ ...n })); if (!src?.length) return true;
@@ -286,6 +319,14 @@ export function initPiano(app) {
   W.body.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
   W.body.addEventListener('drop', e => { const f = [...(e.dataTransfer?.files || [])].find(f => /\.midi?$/i.test(f.name)); if (!f || !st.ch) return; e.preventDefault(); e.stopPropagation(); app.importMidiFile(f, st.ch); });
   refreshChannels();
-  function frame(pos) { if (!W.isOpen()) return; if (st.dirty || pos) { draw(pos); st.dirty = false; } }
+  // The playhead is a GPU-moved overlay, so the roll only repaints when something actually changes.
+  let phX = null;
+  function frame(pos) {
+    if (!W.isOpen()) return; if (st.dirty) { draw(); st.dirty = false; }
+    const ph = app.patternPlayhead(pat().id, pos), w = cv.clientWidth; let x = ph == null ? null : Math.round(gx(ph));
+    if (x != null && (x < KW || x > w)) x = null;
+    if (x === phX) return; phX = x;
+    if (x == null) phEl.hidden = true; else { phEl.hidden = false; phEl.style.top = (RH - 8) + 'px'; phEl.style.bottom = VH + 'px'; phEl.style.transform = `translateX(${x}px)`; }
+  }
   return { W, open, frame };
 }

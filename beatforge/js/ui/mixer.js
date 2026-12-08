@@ -157,17 +157,20 @@ export function initMixer(app) {
   };
   const scrollTo = () => strips.children[selIdx]?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
   let grad = null;
-  function frame() {
-    if (!W.isOpen() || !app.engine.graph) return;
-    const g = app.engine.graph;
+  const syncMeter = () => app.engine.graph?.setMetering(W.isOpen());
+  app.on('wins', syncMeter); document.addEventListener('visibilitychange', () => app.engine.graph?.setMetering(W.isOpen() && !document.hidden));
+  function frame(pos, meterTick) {
+    if (!W.isOpen() || !app.engine.graph) return false; if (!meterTick) return true;
+    const g = app.engine.graph; let lit = false;
     meters.forEach((cv, i) => {
       const st = g.strips[i]; if (!st || !cv) return; const pk = st.peak(), hd = holds[i];
-      if (pk[0] < 1e-5 && pk[1] < 1e-5 && hd[0] < 1e-4 && hd[1] < 1e-4) { if (cv._blank) return; cv._blank = true; } else cv._blank = false;
+      if (pk[0] < 1e-5 && pk[1] < 1e-5 && hd[0] < 1e-4 && hd[1] < 1e-4) { if (cv._blank) return; cv._blank = true; } else { cv._blank = false; lit = true; }
       const c = cv.getContext('2d'), H = cv.height;
       if (!grad) { grad = c.createLinearGradient(0, H, 0, 0); grad.addColorStop(0, '#3ad17a'); grad.addColorStop(0.75, '#e6d23a'); grad.addColorStop(0.92, '#ff5a4a'); }
       c.fillStyle = '#101317'; c.fillRect(0, 0, 14, H); c.fillStyle = grad;
       pk.forEach((v, k) => { hd[k] = Math.max(v, hd[k] * 0.93); const db = 20 * Math.log10(hd[k] + 1e-6), y = H - Math.max(0, Math.min(1, (db + 48) / 54)) * H; c.fillRect(1 + k * 6, y, 5, H - y); });
     });
+    return lit;
   }
   app.on('change', w => { if (w !== 'param' && w !== 'notes-live' && w !== 'notes') render(); });
   render();

@@ -310,9 +310,8 @@ app.linkFreeInsert = id => { const ch = app.chan(id); if (ch) { link(ch); app.co
 app.addFxToSelected = type => { const ch = app.chan(app.p.sel); const i = ch?.mixer || 0; const k = app.p.mixer[i].fx.findIndex(x => !x); if (k < 0) { toast('No free FX slot on that track'); return; } app.p.mixer[i].fx[k] = { type, on: true, mix: 1, params: fxDefaults(type) }; app.commit('mixer'); app.views.mixer.select(i); app.showWin('mixer'); app.openFx(i, k); };
 app.newPattern = () => { const p = newPattern(app.p); app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
 app.clonePattern = () => { const src = app.pat(), p = newPattern(app.p); p.steps = src.steps; p.notes = JSON.parse(JSON.stringify(src.notes)); p.name = src.name + ' (2)'; app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
-app.deletePattern = () => {
-  if (app.p.patterns.length < 2) { toast('A project needs at least one pattern'); return; }
-  const id = app.p.cur; app.p.patterns = app.p.patterns.filter(p => p.id !== id); app.p.playlist.clips = app.p.playlist.clips.filter(c => !(c.kind === 'pattern' && c.ref === id)); app.p.cur = app.p.patterns[0].id; app.commit('patterns');
+app.deletePattern = (id = app.p.cur) => {
+  if (app.p.patterns.length < 2) { toast('A project needs at least one pattern'); return; } app.p.patterns = app.p.patterns.filter(p => p.id !== id); app.p.playlist.clips = app.p.playlist.clips.filter(c => !(c.kind === 'pattern' && c.ref === id)); app.p.cur = app.p.patterns[0].id; app.commit('patterns');
 };
 // Tick inside a pattern that is sounding right now (pattern mode, or a playlist clip in song mode).
 app.patternPlayhead = (patId, pos) => {
@@ -326,6 +325,17 @@ app.showWin = id => { if (id === 'browser') { document.body.classList.toggle('no
 app.openPiano = id => { app.p.sel = id; app.views.piano.open(id); };
 
 /* ---------------- top bar ---------------- */
+// Audio buffer size + lighter visuals. Chromebooks choke on tiny audio buffers, so Balanced is the default.
+function perfMenu() {
+  const cur = localStorage.getItem('bf_latency') || 'balanced', lite = document.body.classList.contains('lite');
+  const set = v => { if (v === cur) return; localStorage.setItem('bf_latency', v); try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* */ } location.reload(); };
+  const r = $('#top .menu-btn').getBoundingClientRect();
+  popup(r.left + 40, r.bottom + 2, [{ title: 'Audio buffer (reloads the page)' },
+    { label: 'Low latency — fast computers', checked: cur === 'low', fn: () => set('low') },
+    { label: 'Balanced — recommended', checked: cur === 'balanced', fn: () => set('balanced') },
+    { label: 'Power saver — smoothest on slow Chromebooks', checked: cur === 'saver', fn: () => set('saver') },
+    '-', { label: 'Lite visuals (no animations or shadows)', checked: lite, fn: () => { document.body.classList.toggle('lite', !lite); localStorage.setItem('bf_lite', lite ? '0' : '1'); } }]);
+}
 function buildTop() {
   const top = $('#top');
   const fileBtn = h('button', { class: 'menu-btn' }, 'File');
@@ -352,6 +362,7 @@ function buildTop() {
       { label: 'Undo', key: 'Ctrl+Z', fn: app.undo }, { label: 'Redo', key: 'Ctrl+Y', fn: app.redo },
       '-',
       { label: 'Rename project…', fn: async () => { const n = await askText('Project name', app.p.name); if (n) { app.p.name = n; app.commit('name'); } } },
+      { label: 'Performance…', fn: perfMenu },
       { label: 'Reset window layout', fn: () => { resetLayout(); location.reload(); } }
     ]);
   };
@@ -371,7 +382,9 @@ function buildTop() {
   play.onclick = () => app.engine.toggle(); stop.onclick = () => app.engine.stop();
   rec.onclick = () => { app.rec = !app.rec; rec.classList.toggle('on', app.rec); hint(app.rec ? 'Recording armed — press play, then play notes with your keyboard (Z S X D C…) or MIDI' : 'Recording off'); };
   const tempo = numbox({ value: app.p.bpm, min: 20, max: 300, step: 1, fine: 0.1, pps: 4, cls: 'tempo', title: 'Tempo (BPM)', fmt: v => (+v).toFixed(v % 1 ? 1 : 0), onInput: v => { app.engine.setTempo(v); app.touch('param'); }, onCommit: () => app.commit('bpm') });
-  const time = h('div', { class: 'time', title: 'Bar : beat : step' }, '1:1:1');
+  const time = h('div', { class: 'time', title: 'Right-click: switch between bars and minutes:seconds' }, '1:1:1');
+  time.addEventListener('contextmenu', e => { e.preventDefault(); const sec = localStorage.getItem('bf_timefmt') === 'sec';
+    popup(e.clientX, e.clientY, [{ title: 'Time display' }, { label: 'Bars : beats : steps', checked: !sec, fn: () => { localStorage.setItem('bf_timefmt', 'bars'); app.kick?.(); } }, { label: 'Minutes : seconds : centiseconds', checked: sec, fn: () => { localStorage.setItem('bf_timefmt', 'sec'); app.kick?.(); } }]); });
   let taps = [];
   const tapB = h('button', { class: 'tp tap', title: 'Tap tempo — click in time with the beat' }, 'TAP');
   tapB.onclick = () => { const now = performance.now(); taps = taps.filter(t => now - t < 2500); taps.push(now); if (taps.length >= 3) { const iv = (taps[taps.length - 1] - taps[0]) / (taps.length - 1), bpm = Math.round(60000 / iv); if (bpm >= 40 && bpm <= 300) { app.engine.setTempo(bpm); tempo.set(bpm); app.touch('param'); clearTimeout(tapB._c); tapB._c = setTimeout(() => app.commit('bpm'), 1500); hint('Tap tempo: ' + bpm + ' BPM'); } } };
@@ -504,7 +517,7 @@ async function boot() {
   let p = null; try { p = JSON.parse(localStorage.getItem(PKEY)); } catch { p = null; }
   app.p = normalizeProject(p && p.v === 2 ? p : newProject(app.samples, true));
   app.engine.build(); pushHist();
-  $('#boot').remove(); $('#app').hidden = false;
+  $('#boot').remove(); $('#app').hidden = false; if (localStorage.getItem('bf_lite') === '1') document.body.classList.add('lite');
   const tb = buildTop();
   initWindows(app, $('#desk'));
   app.views.browser = initBrowser(app);
@@ -516,18 +529,30 @@ async function boot() {
   initAutomation(app);
   for (const id of ['rack']) getWin(id)?.isOpen() && getWin(id).front();
   keys(); app.emit('wins'); app.emit('change', 'all');
-  let lastT = '';
+  let lastT = '', lastM = '', fc = 0; const mc = tb.meter.getContext('2d');
+  // The UI loop sleeps when nothing moves (no playback, no sound, no input) so the Chromebook can idle.
+  let running = false, awakeUntil = 0;
+  app.kick = (ms = 400) => { awakeUntil = Math.max(awakeUntil, performance.now() + ms); if (!running && !document.hidden) { running = true; requestAnimationFrame(frame); } };
   const frame = () => {
-    const pos = app.engine.pos();
-    for (const v of Object.values(app.views)) v.frame?.(pos);
-    const t = pos ? pos.tick : (app.p.mode === 'song' ? app.p.songPos : 0), s = `${Math.floor(t / BAR) + 1}:${Math.floor((t % BAR) / BEAT) + 1}:${Math.floor((t % BEAT) / STEP) + 1}`;
+    if (document.hidden) { running = false; return; }
+    const pos = app.engine.pos(), meters = (fc++ & 1) === 0; // meters at ~30 fps, playheads at full rate
+    let busy = !!pos || !!app.engine.pvInfo || performance.now() < awakeUntil || lastM !== '0,0';
+    for (const v of Object.values(app.views)) if (v.frame?.(pos, meters)) busy = true;
+    if (busy) requestAnimationFrame(frame); else running = false;
+    const t = pos ? pos.tick : (app.p.mode === 'song' ? app.p.songPos : 0);
+    let s; if (localStorage.getItem('bf_timefmt') === 'sec') { const sc = t * app.engine.spt(); s = `${Math.floor(sc / 60)}:${String(Math.floor(sc % 60)).padStart(2, '0')}:${String(Math.floor(sc * 100 % 100)).padStart(2, '0')}`; }
+    else s = `${Math.floor(t / BAR) + 1}:${Math.floor((t % BAR) / BEAT) + 1}:${Math.floor((t % BEAT) / STEP) + 1}`;
     if (s !== lastT) { tb.time.textContent = s; lastT = s; }
-    const [l, r] = app.engine.graph.masterPeak(), c = tb.meter.getContext('2d');
-    c.fillStyle = '#0f1215'; c.fillRect(0, 0, 70, 26);
-    [l, r].forEach((v, i) => { const n = Math.max(0, Math.min(1, (20 * Math.log10(v + 1e-6) + 48) / 50)); c.fillStyle = n > 0.94 ? '#ff5a4a' : n > 0.8 ? '#e6d23a' : '#3ad17a'; c.fillRect(2, 3 + i * 11, n * 66, 9); });
-    requestAnimationFrame(frame);
+    if (!meters) return;
+    const pk = app.engine.graph.masterPeak().map(v => Math.round(Math.max(0, Math.min(1, (20 * Math.log10(v + 1e-6) + 48) / 50)) * 66)), key = pk.join();
+    if (key === lastM) return; lastM = key; // only repaint when the level actually moved
+    mc.fillStyle = '#0f1215'; mc.fillRect(0, 0, 70, 26);
+    pk.forEach((w, i) => { const n = w / 66; mc.fillStyle = n > 0.94 ? '#ff5a4a' : n > 0.8 ? '#e6d23a' : '#3ad17a'; mc.fillRect(2, 3 + i * 11, w, 9); });
   };
-  requestAnimationFrame(frame);
+  for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'resize', 'dragover', 'drop']) addEventListener(ev, () => app.kick(), { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => app.kick());
+  for (const ev of ['change', 'transport', 'wins']) app.on(ev, () => app.kick());
+  app.kick(1000);
   window.addEventListener('beforeunload', () => { try { localStorage.setItem(PKEY, JSON.stringify(app.p)); } catch { /* */ } });
 }
 $('#bootBtn').addEventListener('click', boot);

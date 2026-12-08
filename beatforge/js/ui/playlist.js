@@ -1,5 +1,5 @@
 // playlist.js — arrangement timeline: pattern clips + audio clips across tracks.
-import { h, select, fitCanvas, rrect, drawWave, dragData, hasFiles, askText, hint, clamp, uid, popup, toast } from '../util.js';
+import { h, select, fitCanvas, rrect, drawWave, dragData, setDrag, hasFiles, askText, hint, clamp, uid, popup, toast } from '../util.js';
 import { autoValue, autoLen } from '../automation.js';
 import { COLORS } from '../state.js';
 import { win } from './windows.js';
@@ -10,7 +10,7 @@ export function initPlaylist(app) {
   const W = win('playlist', 'Playlist — arrangement', { def: () => ({ x: 0, y: 0, w: Math.max(600, document.getElementById('desk').clientWidth), h: Math.max(300, document.getElementById('desk').clientHeight) }), minW: 420, minH: 200 });
   const st = { sx: 0, sy: 0, ppt: 0.25, th: 40, snap: BEAT, sel: new Set(), src: null, dirty: true, clip: null };
   const srcSel = h('select', { class: 'sel sm', title: 'What a click on an empty spot places' });
-  srcSel.onchange = () => { const [k, id] = srcSel.value.split(':'); st.src = { kind: k, ref: id }; if (k === 'pattern') { app.p.cur = id; app.touch('pattern'); } };
+  srcSel.onchange = () => { const [k, id] = srcSel.value.split(':'); st.src = { kind: k, ref: id }; if (k === 'pattern') { app.p.cur = id; app.touch('pattern'); } else renderPick?.(); };
   srcSel.addEventListener('keydown', e => e.stopPropagation());
   W.tools.append(h('span', { class: 'wlbl' }, 'Place'), srcSel, h('span', { class: 'wlbl' }, 'Snap'),
     select([['Bar', BAR], ['Beat', BEAT], ['Step', STEP], ['None', 1]], BEAT, v => { st.snap = +v; }, 'sm'),
@@ -18,7 +18,49 @@ export function initPlaylist(app) {
   const heads = h('div', { class: 'pl-heads' }), headsIn = h('div', { class: 'pl-heads-in' });
   heads.append(h('div', { class: 'pl-corner', style: { height: RH + 'px' } }, 'Tracks'), headsIn);
   const cv = h('canvas', { class: 'pl-cv' });
-  W.body.classList.add('pl'); W.body.append(heads, h('div', { class: 'pl-cvwrap' }, cv));
+  const phEl = h('div', { class: 'phl', hidden: true }); W.body.classList.add('pl');
+  // ---- picker panel (patterns / audio / automation clips + project sounds), like the column left of FL's playlist
+  const pick = h('div', { class: 'pl-pick' }), pickList = h('div', { class: 'pk-list' });
+  const pkTog = h('button', { class: 'btn sm pk-tog', title: 'Show/hide the clip picker' }, 'Picker');
+  const showPick = on => { pick.hidden = !on; pkTog.classList.toggle('on', on); localStorage.setItem('bf_picker', on ? '1' : '0'); st.dirty = true; };
+  pkTog.onclick = () => showPick(pick.hidden);
+  pick.append(h('div', { class: 'pk-top', style: { height: RH + 'px' } }, h('span', {}, 'Picker'),
+    h('button', { class: 'pk-add', title: 'New pattern', onclick: () => app.newPattern() }, '+')), pickList);
+  W.tools.prepend(pkTog);
+  W.body.append(pick, heads, h('div', { class: 'pl-cvwrap' }, cv, phEl));
+  showPick(localStorage.getItem('bf_picker') !== '0');
+  function renderPick() {
+    const isSel = (k, r) => st.src && st.src.kind === k && st.src.ref === r;
+    const item = (k, ref, icon, name, color, opts = {}) => {
+      const el = h('div', { class: 'pk-it' + (isSel(k, ref) ? ' sel' : '') + (opts.cur ? ' cur' : ''), draggable: true, title: opts.title || 'Click to select · drag into the playlist · right-click for options' },
+        h('span', { class: 'pk-ic', style: { color } }, icon), h('span', { class: 'pk-nm' }, name));
+      el.addEventListener('dragstart', e => setDrag(e, opts.drag || { kind: 'pclip', src: { kind: k, ref }, name }));
+      el.onclick = () => { opts.click ? opts.click() : (st.src = { kind: k, ref }, k === 'pattern' && app.p.cur !== ref ? (app.p.cur = ref, app.touch('pattern')) : (refreshSrc(), renderPick())); };
+      if (opts.dbl) el.ondblclick = opts.dbl;
+      if (opts.menu) el.oncontextmenu = e => { e.preventDefault(); opts.menu(e); };
+      return el;
+    };
+    const sec = t => h('div', { class: 'pk-sec' }, t), out = [];
+    out.push(sec('Patterns'));
+    for (const p of app.p.patterns) {
+      const ren = async () => { const n = await askText('Pattern name', p.name); if (n) { p.name = n; app.commit('patterns'); } };
+      out.push(item('pattern', p.id, '▦', p.name, '#8fb7ff', { cur: p.id === app.p.cur, dbl: ren, menu: e => popup(e.clientX, e.clientY, [{ title: p.name },
+        { label: 'Rename…', fn: ren }, { label: 'Clone', fn: () => { app.p.cur = p.id; app.clonePattern(); } },
+        { label: 'Open in channel rack', fn: () => { app.p.cur = p.id; app.touch('pattern'); app.views.rack?.W.open(); } },
+        { label: 'Select all its clips in playlist', fn: () => { st.sel.clear(); app.p.playlist.clips.forEach(c => { if (c.kind === 'pattern' && c.ref === p.id) st.sel.add(c); }); dirty(); } },
+        '-', { label: 'Delete pattern', fn: () => app.deletePattern(p.id) }]) }));
+    }
+    const audio = app.p.channels.filter(c => c.type === 'audioclip');
+    if (audio.length) { out.push(sec('Audio clips')); for (const c of audio) out.push(item('audio', c.id, '♪', c.name, c.color || '#7dffa1', { menu: e => popup(e.clientX, e.clientY, [{ title: c.name }, { label: 'Preview', fn: () => app.engine.previewSample(c.sampleId) }, { label: 'Open settings', fn: () => app.openChannel?.(c.id) }]) })); }
+    if (app.p.autos.length) { out.push(sec('Automation')); for (const a of app.p.autos) out.push(item('auto', a.id, '〰', a.name, '#ffb766')); }
+    // every sound the project uses (sampler channels + clips), click to preview, drag to the playlist
+    const ids = [...new Set(app.p.channels.map(c => c.sampleId).filter(id => id && app.samples.get(id)))];
+    if (ids.length) {
+      out.push(sec('Sounds in project'));
+      for (const id of ids) { const s = app.samples.get(id); out.push(item('sample', id, '◉', s.name || id, '#c9a7ff', { title: 'Click to preview · drag into the playlist as an audio clip or into the channel rack', drag: { kind: 'sample', id, name: s.name }, click: () => app.engine.previewSample(id), menu: e => popup(e.clientX, e.clientY, [{ title: s.name || id }, { label: 'Preview', fn: () => app.engine.previewSample(id) }, { label: 'Add as audio clip to picker', fn: () => { const ch = app.audioClipChannel(id); st.src = { kind: 'audio', ref: ch.id }; app.commit('channels'); } }]) })); }
+    }
+    pickList.replaceChildren(...out);
+  }
   const dirty = () => { st.dirty = true; };
 
   function refreshSrc() {
@@ -99,7 +141,6 @@ export function initPlaylist(app) {
     for (let b = Math.floor(t0 / BAR); b * BAR <= t1; b++) { const x = t2x(b * BAR); c.fillStyle = '#3a424c'; c.fillRect(x, RH - 7, 1, 7); if (b % lbl === 0) { c.fillStyle = '#9aa4b1'; c.fillText(String(b + 1), x + 3, 15); } }
     if (app.p.loop) { const la = t2x(app.p.loop.a), lb = t2x(app.p.loop.b); c.fillStyle = 'rgba(125,255,161,.22)'; c.fillRect(la, 0, lb - la, RH); c.fillStyle = 'rgba(125,255,161,.06)'; c.fillRect(la, RH, lb - la, H); c.fillStyle = '#7dffa1'; c.fillRect(la, 0, 2, RH); c.fillRect(lb - 2, 0, 2, RH); }
     const sp = t2x(app.p.songPos || 0); c.fillStyle = '#f2a541'; c.beginPath(); c.moveTo(sp - 5, 0); c.lineTo(sp + 5, 0); c.lineTo(sp, 8); c.fill();
-    if (pos && app.p.mode === 'song') { const x = t2x(pos.tick); c.fillStyle = '#7dffa1'; c.fillRect(Math.round(x), 0, 2, H); }
     if (app.p.mode !== 'song') { const msg = 'Pattern mode — press SONG to play this arrangement'; c.font = '600 10px system-ui'; const tw = c.measureText(msg).width + 14; c.fillStyle = '#3a2a14'; rrect(c, w - tw - 6, 3, tw, 17, 8); c.fill(); c.fillStyle = '#ffb766'; c.fillText(msg, w - tw + 1, 15); }
   }
 
@@ -114,7 +155,7 @@ export function initPlaylist(app) {
     if (cl && x < t2x(cl.start) + 16 && y < tr2y(cl.track) + 16 && e.button === 0) { clipMenu(cl, e); return; }
     if (cl) {
       if (!st.sel.has(cl)) { st.sel.clear(); st.sel.add(cl); }
-      st.src = { kind: cl.kind, ref: cl.ref }; if (cl.kind === 'pattern' && app.p.cur !== cl.ref) { app.p.cur = cl.ref; app.touch('pattern'); } refreshSrc();
+      st.src = { kind: cl.kind, ref: cl.ref }; if (cl.kind === 'pattern' && app.p.cur !== cl.ref) { app.p.cur = cl.ref; app.touch('pattern'); } refreshSrc(); renderPick();
       const xr = t2x(cl.start + cl.len), xl = t2x(cl.start);
       let mode = x > xr - 7 ? 'resize' : (x < xl + 6 && cl.len * st.ppt > 18) ? 'trim' : 'move';
       let set = [...st.sel];
@@ -185,13 +226,14 @@ export function initPlaylist(app) {
 
   // drops: patterns, samples (become audio clips), OS files
   const dropAt = e => { const r = cv.getBoundingClientRect(); return { tr: clamp(y2tr(e.clientY - r.top), 0, app.p.playlist.tracks.length - 1), t: Math.max(0, Math.floor(x2t(e.clientX - r.left) / st.snap) * st.snap) }; };
-  W.body.addEventListener('dragover', e => { const d = dragData(e); if (hasFiles(e) || (d && ['pattern', 'sample'].includes(d.kind))) { e.preventDefault(); W.body.classList.add('drop'); } });
+  W.body.addEventListener('dragover', e => { const d = dragData(e); if (hasFiles(e) || (d && ['pattern', 'sample', 'pclip'].includes(d.kind))) { e.preventDefault(); W.body.classList.add('drop'); } });
   W.body.addEventListener('dragleave', e => { if (!W.body.contains(e.relatedTarget)) W.body.classList.remove('drop'); });
   W.body.addEventListener('drop', async e => {
     W.body.classList.remove('drop'); const d = dragData(e), at = dropAt(e);
     if (hasFiles(e)) { e.preventDefault(); const files = await app.filesFromDrop(e.dataTransfer); const ids = await app.importFiles(files); ids.forEach((id, i) => { const ch = app.audioClipChannel(id); newClip({ kind: 'audio', ref: ch.id }, clamp(at.tr + i, 0, app.p.playlist.tracks.length - 1), at.t); }); if (ids.length) app.commit('playlist'); return; }
     if (!d) return; e.preventDefault();
     if (d.kind === 'pattern') { newClip({ kind: 'pattern', ref: d.id }, at.tr, at.t); app.commit('playlist'); }
+    else if (d.kind === 'pclip') { st.src = { ...d.src }; newClip(st.src, at.tr, at.t); app.commit('playlist'); }
     else if (d.kind === 'sample') { const ch = app.audioClipChannel(d.id); st.src = { kind: 'audio', ref: ch.id }; newClip(st.src, at.tr, at.t); app.commit('playlist'); }
   });
 
@@ -211,11 +253,18 @@ export function initPlaylist(app) {
 
   app.on('change', w => {
     if (w === 'all' || w === 'undo') st.sel.clear();
-    if (w !== 'param' && w !== 'notes-live') { refreshSrc(); renderHeads(); }
+    if (w !== 'param' && w !== 'notes-live') { refreshSrc(); renderHeads(); renderPick(); }
     dirty();
   });
   W.onResize(dirty);
-  refreshSrc(); renderHeads();
-  function frame(pos) { if (!W.isOpen()) return; if (st.dirty || (pos && app.p.mode === 'song')) { headsIn.style.transform = `translateY(${-st.sy}px)`; draw(pos); st.dirty = false; } }
+  refreshSrc(); renderHeads(); renderPick();
+  let phX = null;
+  function frame(pos) {
+    if (!W.isOpen()) return;
+    if (st.dirty) { headsIn.style.transform = `translateY(${-st.sy}px)`; draw(); st.dirty = false; }
+    let x = pos && app.p.mode === 'song' ? Math.round(t2x(pos.tick)) : null; if (x != null && (x < 0 || x > cv.clientWidth)) x = null;
+    if (x === phX) return; phX = x;
+    if (x == null) phEl.hidden = true; else { phEl.hidden = false; phEl.style.transform = `translateX(${x}px)`; }
+  }
   return { W, frame, newClip };
 }

@@ -2,7 +2,7 @@
 import { h, knob, numbox, select, toggle, fitCanvas, drawWave, dragData, hasFiles, noteName, askText, toast, hint } from '../util.js';
 import { win, getWin } from './windows.js';
 import { FX_DEFS, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve, EQ7_TYPES, EQ7_COLORS } from '../fx.js';
-import { WC_PRESETS, ZEN_TONES, ZEN_WAVES, zenParams, INST_NAMES } from '../instruments.js';
+import { WC_PRESETS, ZEN_TONES, ZEN_WAVES, zenParams, INST_NAMES, trimInfo } from '../instruments.js';
 import { WT_NAMES, WT_F, buildTable } from '../wt.js';
 import { SLICINGS } from '../slicer.js';
 
@@ -69,6 +69,7 @@ export function initPlugins(app) {
       drawWave(c, s.buffer, 0, 6, w, H - 12, ch.color, p.reverse ? 1 : 0, p.reverse ? 0 : 1);
       if (p.reverse) { c.save(); c.translate(w, 0); c.scale(-1, 1); c.clearRect(0, 0, w, H); c.fillStyle = '#15191d'; c.fillRect(0, 0, w, H); drawWave(c, s.buffer, 0, 6, w, H - 12, ch.color); c.restore(); }
       const x = (p.start || 0) * w; c.fillStyle = 'rgba(0,0,0,.45)'; c.fillRect(0, 0, x, H); c.fillStyle = '#7dffa1'; c.fillRect(x, 0, 2, H);
+      if (p.trim > 0) { const bb = p.reverse ? (s.rev || s.buffer) : s.buffer, [ta, tb] = trimInfo(bb, p.trim), d = bb.duration, xa = ta / d * w, xb = tb / d * w; c.fillStyle = 'rgba(255,90,74,.22)'; c.fillRect(0, 0, xa, H); c.fillRect(xb, 0, w - xb, H); c.fillStyle = '#ff7a6a'; c.fillRect(xa, 0, 1, H); c.fillRect(xb - 1, 0, 1, H); }
       c.fillStyle = '#cfd6de'; c.font = '11px system-ui'; c.fillText(s.name + ' · ' + s.buffer.duration.toFixed(2) + ' s', 8, 14);
     };
     requestAnimationFrame(drawW); W.onResize(drawW);
@@ -80,10 +81,10 @@ export function initPlugins(app) {
     const rootSel = select(Array.from({ length: 73 }, (_, i) => [noteName(i + 24), i + 24]), p.root ?? 60, v => { p.root = +v; commit(); }, 'sm');
     return h('div', { class: 'plug-body' }, cv,
       h('div', { class: 'sects' },
-        sect('PLAYBACK', h('div', { class: 'kctl selctl' }, rootSel, h('div', { class: 'kl' }, 'Root note')), ctl(['keytrack', 'Key track', 'tog'], p, touch, commit), ctl(['oneshot', 'One-shot', 'tog'], p, touch, commit), ctl(['reverse', 'Reverse', 'tog'], p, () => { touch(); drawW(); }, commit), ctl(['semi', 'Semi', -24, 24, 'st', 'lin', 1], p, touch, commit), ctl(['fine', 'Fine', -100, 100, 'ct', 'lin', 1], p, touch, commit), ctl(['choke', 'Choke grp', 0, 8, '', 'lin', 1], p, touch, commit)),
+        sect('PLAYBACK', h('div', { class: 'kctl selctl' }, rootSel, h('div', { class: 'kl' }, 'Root note')), ctl(['trim', 'Trim', 0, 1, '%'], p, () => { touch(); drawW(); }, commit), ctl(['keytrack', 'Key track', 'tog'], p, touch, commit), ctl(['oneshot', 'One-shot', 'tog'], p, touch, commit), ctl(['reverse', 'Reverse', 'tog'], p, () => { touch(); drawW(); }, commit), ctl(['semi', 'Semi', -24, 24, 'st', 'lin', 1], p, touch, commit), ctl(['fine', 'Fine', -100, 100, 'ct', 'lin', 1], p, touch, commit), ctl(['choke', 'Choke grp', 0, 8, '', 'lin', 1], p, touch, commit)),
         sect('ENVELOPE', ctl(['attack', 'Attack', 0.001, 2, 's', 'log'], p, touch, commit), ctl(['decay', 'Decay', 0, 5, 's', 'pow2'], p, touch, commit), ctl(['sustain', 'Sustain', 0, 1, '%'], p, touch, commit), ctl(['release', 'Release', 0.003, 5, 's', 'log'], p, touch, commit)),
         sect('TONE', ctl(['cutoff', 'Cutoff', 40, 20000, 'Hz', 'log'], p, touch, commit), ctl(['res', 'Reso', 0.3, 12, '', 'log'], p, touch, commit), ctl(['gain', 'Gain', 0, 2, '%'], p, touch, commit))),
-      h('div', { class: 'fx-tip' }, 'Drag in the waveform to set the start point · double-click to preview · drop a new sound on the waveform to replace it. One-shot plays the whole sample; turn it off to let note length and release shape it (good for 808s).'));
+      h('div', { class: 'fx-tip' }, 'Trim cuts silence off the start and end of the sound (turn it up to trim harder) · drag in the waveform to set the start point · double-click to preview · drop a new sound on the waveform to replace it. One-shot plays the whole sample; turn it off to let note length and release shape it (good for 808s).'));
   }
 
   /* ---------------- Wavecraft ---------------- */
@@ -272,8 +273,11 @@ export function initPlugins(app) {
     cv.addEventListener('pointerup', () => { if (!drag) return; if (drag.m === 'sl') { p.slicing = 0; sliceSel.value = '0'; if (W.autoPat) app.slicerPattern(ch, true); } drag = null; commit(); });
     cv.addEventListener('dragover', e => { if (hasFiles(e) || dragData(e)?.kind === 'sample') e.preventDefault(); });
     cv.addEventListener('drop', async e => { e.preventDefault(); const d = dragData(e); let id = d?.kind === 'sample' ? d.id : null; if (!id && hasFiles(e)) id = (await app.importFiles(await app.filesFromDrop(e.dataTransfer)))[0]; if (id) app.openInSlicer(id, ch.id); });
-    const tick = () => { if (!cv.isConnected) return; if (app.engine.pvInfo?.region) draw(); requestAnimationFrame(tick); };
-    requestAnimationFrame(() => { draw(); info(); tick(); }); W.onResize(draw);
+    // Only animate while a loop preview is running; clicks/keys in the slicer restart it.
+    let slRun = false; const tick = () => { if (!cv.isConnected || !app.engine.pvInfo?.region) { slRun = false; if (cv.isConnected) draw(); return; } draw(); requestAnimationFrame(tick); };
+    const startTick = () => setTimeout(() => { if (!slRun && app.engine.pvInfo?.region) { slRun = true; requestAnimationFrame(tick); } }, 60);
+    W.body.addEventListener('pointerup', startTick); addEventListener('keyup', function k() { if (!cv.isConnected) { removeEventListener('keyup', k); return; } startTick(); });
+    requestAnimationFrame(() => { draw(); info(); startTick(); }); W.onResize(draw);
     const K = (k, label, min, max, unit, def, curve) => knob({ label, min, max, def, value: p[k] ?? def, unit, curve, size: 30, onInput: v => { p[k] = v; app.touch('param'); }, onCommit: commit });
     return h('div', { class: 'plug-body sl' },
       h('div', { class: 'plug-bar' }, h('b', { class: 'brand sl-b' }, 'LOOP SLICER'), h('button', { class: 'btn sm', onclick: () => fileIn.click() }, 'Load…'), fileIn,
@@ -352,7 +356,10 @@ export function initPlugins(app) {
         c.fillStyle = '#120f1d'; c.font = 'bold 10px system-ui'; c.textAlign = 'center'; c.fillText(String(n), x, y + 3.5); c.textAlign = 'left';
       }
     }
-    const loop = () => { if (!cv.isConnected) return; draw(); raf = requestAnimationFrame(loop); };
+    // Repaint only when something changed, or ~30 fps while audio plays for the spectrum.
+    let eqDirty = true, fcount = 0, eqRun = false; const markEq = () => { eqDirty = true; if (!eqRun && cv.isConnected) { eqRun = true; requestAnimationFrame(loop); } }; const offEq = app.on('change', markEq); new ResizeObserver(markEq).observe(cv);
+    const offT = app.on('transport', markEq);
+    const loop = () => { if (!cv.isConnected) { offEq(); offT(); eqRun = false; return; } const live = spec && (app.engine.playing || app.engine.pvInfo); if (!eqDirty && !live) { eqRun = false; return; } raf = requestAnimationFrame(loop); if (document.hidden || (fcount++ & 1)) return; eqDirty = false; draw(); };
     const hit = (x, y) => { const { w, hh } = geo(); let best = -1, bd = 14; for (let i = 0; i < 7; i++) { const d = Math.hypot(fx2x(p['f' + (i + 1)], w) - x, nodeY(i + 1, hh) - y); if (d < bd) { bd = d; best = i; } } return best; };
     const fmtF = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 1 : 2) + ' kHz' : Math.round(v) + ' Hz';
     const tip = i => { const n = i + 1; hint(`Band ${n} · ${EQ7_TYPES[p['t' + n] | 0][0]} · ${fmtF(p['f' + n])}` + (usesGain(n) ? ` · ${p['g' + n] > 0 ? '+' : ''}${p['g' + n].toFixed(1)} dB` : '') + ` · width ${p['q' + n].toFixed(2)}`); };
@@ -366,7 +373,7 @@ export function initPlugins(app) {
     });
     cv.addEventListener('pointermove', e => {
       const { r, w, hh } = geo(), x = e.clientX - r.left, y = e.clientY - r.top;
-      if (dragI < 0) { const i = hit(x, y); cv.style.cursor = i >= 0 ? 'move' : 'default'; if (i >= 0) tip(i); return; }
+      if (dragI < 0) { const i = hit(x, y); cv.style.cursor = i >= 0 ? 'move' : 'default'; if (i >= 0) tip(i); return; } markEq();
       const n = dragI + 1; p['f' + n] = Math.round(x2f(x, w) * 10) / 10; if (usesGain(n)) p['g' + n] = Math.round(y2g(y, hh) * 10) / 10;
       app.touch('param'); syncCtl(); tip(dragI);
     });
@@ -400,10 +407,10 @@ export function initPlugins(app) {
     function syncCtl() { for (const c of ctls) { c.kf.set(p['f' + c.n]); c.kg.set(p['g' + c.n]); c.kq.set(p['q' + c.n]); } }
     renderBands();
     const onB = toggle(f.on === false ? 'Bypassed' : 'On', f.on !== false, v => { f.on = v; onB.textContent = v ? 'On' : 'Bypassed'; commit(); });
-    const specT = toggle('Spectrum', true, v => { spec = v; });
+    const specT = toggle('Spectrum', true, v => { spec = v; markEq(); });
     const out = knob({ label: 'Output', min: -18, max: 12, unit: 'dB', def: 0, value: p.out ?? 0, size: 28, onInput: v => set('out', v), onCommit: commit });
     const flat = h('button', { class: 'btn sm', onclick: () => { for (let n = 1; n <= 7; n++) p['g' + n] = 0; app.touch('param'); syncCtl(); commit(); } }, 'Flatten');
-    requestAnimationFrame(loop);
+    markEq();
     return h('div', { class: 'plug-body eq7' },
       h('div', { class: 'plug-bar' }, h('b', { class: 'brand eq7-b' }, 'EQ-7'), onB, specT, flat, h('span', { class: 'fx-tip' }, 'Drag a numbered node · wheel = width · right-click = shape · double-click = reset/toggle'), h('div', { style: { marginLeft: 'auto' } }, out)),
       cv, bandsEl);

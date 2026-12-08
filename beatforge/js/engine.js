@@ -4,7 +4,11 @@ import { createInstrument } from './instruments.js';
 import { PPQ, BEAT, BAR, patLen, songLen, getPat, collectEvents, swingOff } from './state.js';
 import { scheduleAuto } from './automation.js';
 
-export const PORTA = 0.09; // seconds, portamento glide for porta-flagged notes
+// Audio buffer modes: bigger buffers = far less CPU on slow machines, a bit more delay when playing live.
+export const LATENCY = { low: 'interactive', balanced: 'balanced', saver: 'playback' };
+export const PORTA = 0.09;
+const noteOpt = e => (e.po || e.pn || e.fp) ? { porta: e.po ? PORTA : 0, pan: e.pn || 0, fine: e.fp || 0 } : undefined;
+const TAIL = 12; // seconds an insert stays awake after its last note (covers long delays/reverbs) // seconds, portamento glide for porta-flagged notes
 let workletCode = null;
 export async function loadWorklet(ctx) {
   if (!workletCode) {
@@ -25,6 +29,7 @@ class Slot {
     this.apply(st);
   }
   apply(st) {
+    const key = JSON.stringify(st); if (key === this.key) return; this.key = key; // skip untouched effects
     const on = st.on !== false, mix = st.mix ?? 1;
     sp(this.g, this.dry.gain, on ? 1 - mix : 1); sp(this.g, this.wet.gain, on ? mix : 0);
     this.fx.setAll(st.params || {});
@@ -35,7 +40,7 @@ class Slot {
 class Strip {
   constructor(g, i) {
     const c = g.ctx; this.g = g; this.i = i;
-    this.input = c.createGain(); this.pan = c.createStereoPanner(); this.fader = c.createGain(); this.mute = c.createGain();
+    this.input = c.createGain(); this.input._strip = this; this.pan = c.createStereoPanner(); this.fader = c.createGain(); this.mute = c.createGain();
     // stereo separation: mid/side matrix (0 = mono, 1 = unchanged, 2 = extra wide)
     this.wIn = c.createGain(); Object.assign(this.wIn, { channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
     this.wSp = c.createChannelSplitter(2); this.wMg = c.createChannelMerger(2);
@@ -46,7 +51,7 @@ class Strip {
     this.wg.LR.gain.value = this.wg.RL.gain.value = 0;
     this.wMg.connect(this.pan);
     this.pan.connect(this.fader).connect(this.mute);
-    this.slots = Array(8).fill(null); this.dest = null; this.last = {};
+    this.slots = Array(8).fill(null); this.dest = null; this.last = {}; this.wide = false; this.mOn = false; this.awake = !!g.offline; this.until = 0; this.next = null;
     if (!g.offline) {
       this.split = c.createChannelSplitter(2); this.aL = c.createAnalyser(); this.aR = c.createAnalyser(); this.aL.fftSize = this.aR.fftSize = 512;
       this.mute.connect(this.split); this.split.connect(this.aL, 0); this.split.connect(this.aR, 1);
@@ -55,8 +60,10 @@ class Strip {
   }
   wire() {
     this.input.disconnect(); for (const s of this.slots) if (s) s.output.disconnect();
-    let prev = this.input; for (const s of this.slots) { if (!s) continue; prev.connect(s.input); prev = s.output; }
-    prev.connect(this.wIn);
+    // Asleep = effects detached (nothing has played through this insert for a while), so delays/reverbs cost nothing.
+    for (const s of this.slots) if (s) s.input.disconnect();
+    let prev = this.input; if (this.awake) for (const s of this.slots) { if (!s) continue; prev.connect(s.input); prev = s.output; }
+    prev.connect(this.wide ? this.wIn : this.pan);
   }
   setFX(arr) {
     let changed = false;
@@ -72,13 +79,23 @@ class Strip {
     if (this.last.vol !== s.vol) { sp(this.g, this.fader.gain, s.vol); this.last.vol = s.vol; }
     if (this.last.pan !== s.pan) { sp(this.g, this.pan.pan, s.pan); this.last.pan = s.pan; }
     const w = 1 + (s.sep || 0);
+    if ((w !== 1) !== this.wide) { this.wide = w !== 1; this.wire(); }
     if (this.last.w !== w) { const a = (1 + w) / 2, b = (1 - w) / 2; sp(this.g, this.wg.LL.gain, a); sp(this.g, this.wg.RR.gain, a); sp(this.g, this.wg.LR.gain, b); sp(this.g, this.wg.RL.gain, b); this.last.w = w; }
     if (this.last.m !== m) { sp(this.g, this.mute.gain, m); this.last.m = m; }
   }
-  route(target) { if (this.dest === target) return; this.mute.disconnect(); if (this.split) this.mute.connect(this.split); this.mute.connect(target); this.dest = target; }
+  // target null = dormant (nothing feeds this insert): fully detached so the audio thread skips it.
+  route(target) {
+    this.next = target?._strip || null;
+    const m = !!(target && this.split && this.g.metering);
+    if (this.dest === target && this.mOn === m) return;
+    this.mute.disconnect(); if (m) this.mute.connect(this.split); if (target) this.mute.connect(target);
+    this.dest = target; this.mOn = m;
+  }
+  get live() { return !!this.dest; }
+  setAwake(on) { if (on === this.awake) return; this.awake = on; if (this.slots.some(Boolean)) this.wire(); }
   dispose() { this.slots.forEach(s => s?.dispose()); for (const n of [this.input, this.pan, this.fader, this.mute]) try { n.disconnect(); } catch { /* */ } }
   peak() {
-    if (!this.aL) return [0, 0]; const buf = this._b || (this._b = new Float32Array(512)); const r = [];
+    if (!this.aL || !this.mOn) return [0, 0]; const buf = this._b || (this._b = new Float32Array(512)); const r = [];
     for (const a of [this.aL, this.aR]) { a.getFloatTimeDomainData(buf); let m = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > m) m = v; } r.push(m); }
     return r;
   }
@@ -88,10 +105,17 @@ class Chan {
   constructor(g, ch) {
     const c = g.ctx; this.g = g; this.id = ch.id; this.type = ch.type; this.sid = ch.sampleId;
     this.inst = createInstrument(c, ch, g.env); this.vol = c.createGain(); this.pan = c.createStereoPanner();
-    this.inst.output.connect(this.vol).connect(this.pan); this.dest = null; this.last = {}; this.apply(ch);
+    this.inst.output.connect(this.vol).connect(this.pan); this.dest = null; this.last = {}; this.pins = 0; this.apply(ch);
+    if (!g.offline) {
+      const I = this.inst, wrap = (k, dur) => { const f = I[k]; if (f) I[k] = (...a) => { const d = dur(a); if (d === null) this.pins++; const sl = (g.samples.get(this.sid)?.buffer?.duration || 0) * 2; g.wake(this, (a[0] ?? c.currentTime) + Math.max(d || 0, sl)); return f.apply(I, a); }; };
+      wrap('noteOn', a => a[3]); wrap('playClip', a => a[2] || 0); wrap('slide', a => a[2] || 0);
+      const off = I.noteOff; if (off) I.noteOff = (...a) => { if (this.pins > 0) this.pins--; g.wake(this, c.currentTime); return off.apply(I, a); };
+      const pan = I.panic; I.panic = (...a) => { this.pins = 0; return pan?.apply(I, a); };
+    }
   }
   apply(ch) {
-    this.ch = ch; this.inst.set(ch); this.sid = ch.sampleId;
+    this.ch = ch; this.sid = ch.sampleId;
+    const key = JSON.stringify(ch); if (key !== this.last.json) { this.inst.set(ch); this.last.json = key; }
     const v = ch.mute ? 0 : ch.vol;
     if (this.last.v !== v) { sp(this.g, this.vol.gain, v); this.last.v = v; }
     if (this.last.p !== ch.pan) { sp(this.g, this.pan.pan, ch.pan); this.last.p = ch.pan; }
@@ -119,7 +143,7 @@ export class Graph {
       this.out = ctx.createChannelSplitter(2); this.oL = ctx.createAnalyser(); this.oR = ctx.createAnalyser(); this.oL.fftSize = this.oR.fftSize = 512;
       this.limiter.connect(this.out); this.out.connect(this.oL, 0); this.out.connect(this.oR, 1);
     }
-    this.strips = []; this.chans = new Map(); this.bpm = project.bpm; this.autoSet = new Set();
+    this.strips = []; this.chans = new Map(); this.bpm = project.bpm; this.autoSet = new Set(); this.metering = false;
     this.reconcile(project);
   }
   reconcile(p) {
@@ -129,12 +153,11 @@ export class Graph {
     const solo = p.mixer.some((s, i) => i > 0 && s.solo); this.soloFeeds = new Set();
     if (solo) p.mixer.forEach((s, i) => { let r = i, guard = 0; while (r > 0 && guard++ < 30) { if (p.mixer[r].solo && r !== i) { this.soloFeeds.add(i); break; } r = p.mixer[r].route | 0; } });
     p.mixer.forEach((s, i) => { const st = this.strips[i]; st.setFX(s.fx); st.apply(s, solo); });
-    p.mixer.forEach((s, i) => {
-      const st = this.strips[i];
-      if (i === 0) { st.route(this.masterOut); return; }
-      let r = s.route | 0; if (r === i || r >= p.mixer.length || cycles(p, i)) r = 0;
-      st.route(this.strips[r].input);
-    });
+    const eff = p.mixer.map((s, i) => { let r = s.route | 0; if (i === 0) return -1; if (r === i || r >= p.mixer.length || cycles(p, i)) r = 0; return r; });
+    // only inserts that something actually feeds stay in the audio graph
+    const live = new Set([0]);
+    for (const ch of p.channels) { let r = ch.mixer | 0; if (!p.mixer[r]) r = 0; while (r > 0 && !live.has(r)) { live.add(r); r = eff[r]; } }
+    p.mixer.forEach((s, i) => { const st = this.strips[i]; st.route(i === 0 ? this.masterOut : live.has(i) ? this.strips[eff[i]].input : null); });
     if (this.bpm !== p.bpm) { this.bpm = p.bpm; for (const st of this.strips) for (const sl of st.slots) sl?.fx.tempo(p.bpm); for (const c of this.chans.values()) c.cho?.tempo?.(p.bpm); }
     const ids = new Set();
     for (const ch of p.channels) {
@@ -144,12 +167,24 @@ export class Graph {
     }
     for (const [id, c] of this.chans) if (!ids.has(id)) { c.dispose(); this.chans.delete(id); }
   }
+  // Wake every insert this channel feeds (and the ones they route into) until `t` plus a tail for echoes/reverb.
+  wake(chan, t) {
+    let st = chan.dest, until = Math.max(t, this.ctx.currentTime) + TAIL, guard = 0;
+    while (st && guard++ < 40) { if (until > st.until) st.until = until; st.setAwake(true); st = st.next; }
+  }
+  sleepCheck() {
+    const now = this.ctx.currentTime;
+    for (const c of this.chans.values()) if (c.pins > 0) this.wake(c, now);
+    for (const st of this.strips) if (st.awake && now > st.until) st.setAwake(false);
+  }
+  // Mixer meters cost audio-thread time, so analysers are only attached while the mixer is on screen.
+  setMetering(on) { on = !!on; if (on === this.metering) return; this.metering = on; for (const st of this.strips) { const d = st.dest; st.dest = undefined; st.route(d); } }
   // After automation playback: drop scheduled automation and return every control to its knob value.
   releaseAuto(p) {
     if (!this.autoSet?.size) return; const now = this.ctx.currentTime;
     for (const prm of this.autoSet) { try { prm.cancelScheduledValues(now); } catch { /* */ } }
     this.autoSet.clear(); this._master = null;
-    for (const c of this.chans.values()) c.last = {}; for (const st of this.strips) st.last = {};
+    for (const c of this.chans.values()) c.last = {}; for (const st of this.strips) { st.last = {}; for (const sl of st.slots) if (sl) sl.key = null; }
     this.reconcile(p);
   }
   // Re-lock tempo-synced effect LFOs to the beat grid (called when playback starts).
@@ -165,12 +200,14 @@ function cycles(p, i) { const seen = new Set([i]); let r = p.mixer[i].route | 0;
 export class Engine {
   constructor(app) { this.app = app; this.playing = false; this.metro = false; }
   async init() {
-    this.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    const lat = LATENCY[localStorage.getItem('bf_latency')] ?? LATENCY.balanced;
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: lat });
     await loadWorklet(this.ctx);
   }
   build() {
     this.graph = new Graph(this.ctx, this.app.p, this.app.samples);
     this.graph.gridFn = pt => { if (!this.playing) return this.ctx.currentTime; const now = this.ctx.currentTime + 0.03, abs = this.anchorTick + (now - this.anchorTime) / this.spt(); return this.timeOf(Math.ceil(abs / pt) * pt); };
+    this.sleepTimer = setInterval(() => this.graph.sleepCheck(), 1000);
     this.pvg = this.ctx.createGain(); this.pvg.gain.value = 0.8; this.pvg.connect(this.graph.preview);
   }
   spt(bpm) { return 60 / ((bpm ?? this.app.p.bpm) * PPQ); }
@@ -182,20 +219,31 @@ export class Engine {
     const p = this.app.p; this.playing = true;
     const li = this.loopInfo(); let start = p.mode === 'song' ? (p.songPos || 0) : 0; if (start < li.A || start >= li.A + li.L) start = li.A;
     this.anchorTick = start; this.anchorTime = this.ctx.currentTime + 0.05; this.schedTick = start; this.first = true;
-    this.timer = setInterval(() => this.tick(), 25); this.tick(); this.graph.resync();
+    this.ticker().postMessage('start'); this.tick(); this.graph.resync();
     this.app.emit('transport');
   }
   stop() {
     if (!this.playing) { this.app.emit('transport'); return; }
-    clearInterval(this.timer); this.playing = false;
+    this.ticker().postMessage('stop'); this.playing = false;
     for (const c of this.graph.chans.values()) c.inst.panic?.();
     this.graph.releaseAuto(this.app.p);
     this.app.emit('transport');
   }
   toggle() { this.playing ? this.stop() : this.play(); }
   restart() { if (this.playing) { this.stop(); this.play(); } }
+  // Scheduler clock lives in a worker: page timers get throttled when Chrome is busy or the tab is hidden,
+  // which made playback stutter or stop on Chromebooks.
+  ticker() {
+    if (!this._tk) {
+      const src = 'let t=null;onmessage=e=>{clearInterval(t);t=null;if(e.data==="start")t=setInterval(()=>postMessage(0),25)}';
+      this._tk = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      this._tk.onmessage = () => { if (this.playing) this.tick(); };
+    }
+    return this._tk;
+  }
+  lookahead() { const m = localStorage.getItem('bf_latency') || 'balanced'; return document.hidden ? 1.2 : m === 'low' ? 0.12 : m === 'saver' ? 0.4 : 0.25; }
   tick() {
-    const until = this.anchorTick + (this.ctx.currentTime + 0.15 - this.anchorTime) / this.spt();
+    const until = this.anchorTick + (this.ctx.currentTime + this.lookahead() - this.anchorTime) / this.spt();
     if (until <= this.schedTick) return;
     this.schedule(this.schedTick, until); this.schedTick = until; this.first = false;
   }
@@ -215,7 +263,7 @@ export class Engine {
     const spt = this.spt(), t = this.timeOf(abs + swingOff(this.app.p, ev.tick));
     if (ev.kind === 'clip') c.inst.playClip?.(t, ev.off * spt, ev.dur * spt);
     else if (ev.sl) c.inst.slide?.(t, ev.key + (c.ch.pitch || 0), ev.dur * spt);
-    else c.inst.noteOn(t, ev.key + (c.ch.pitch || 0), ev.vel, ev.dur * spt, undefined, ev.po ? { porta: PORTA } : undefined);
+    else c.inst.noteOn(t, ev.key + (c.ch.pitch || 0), ev.vel, ev.dur * spt, undefined, noteOpt(ev));
   }
   click(t, accent) {
     const c = this.ctx, o = c.createOscillator(), g = c.createGain(); o.frequency.value = accent ? 1760 : 1100;
@@ -234,12 +282,12 @@ export class Engine {
     p.bpm = bpm;
   }
   liveOn(chId, key, vel = 0.8) {
-    const c = this.graph.chans.get(chId); if (!c) return null;
+    const c = this.graph.chans.get(chId); if (!c) return null; this.app.kick?.(1500);
     if (this.ctx.state !== 'running') this.ctx.resume();
     return c.inst.noteOn(this.ctx.currentTime + 0.005, key + (c.ch.pitch || 0), vel, null);
   }
   liveOff(chId, id) { const c = this.graph.chans.get(chId); if (c && id != null) c.inst.noteOff(id, this.ctx.currentTime + 0.005); }
-  previewNote(chId, key, vel = 0.8, dur = 0.25) { const c = this.graph.chans.get(chId); if (!c) return; if (this.ctx.state !== 'running') this.ctx.resume(); c.inst.noteOn(this.ctx.currentTime + 0.005, key + (c.ch.pitch || 0), vel, dur); }
+  previewNote(chId, key, vel = 0.8, dur = 0.25) { const c = this.graph.chans.get(chId); if (!c) return; this.app.kick?.(1500); if (this.ctx.state !== 'running') this.ctx.resume(); c.inst.noteOn(this.ctx.currentTime + 0.005, key + (c.ch.pitch || 0), vel, dur); }
   // Browser preview: plays a sample from `frac` (0..1) and exposes progress via this.pvInfo.
   previewSample(id, frac = 0, loop = false) {
     this.stopPreview(); const s = this.app.samples.get(id); if (!s?.buffer) return;
@@ -291,7 +339,7 @@ export async function renderProject(app, { mode = 'song', loops = 4, tail = 3 } 
     const ch = byId.get(e.ch); if (!ch || !synth(ch.type) || e.kind !== 'note') continue;
     let arr = pre.get(ch.id); if (!arr) pre.set(ch.id, arr = []);
     const tt = (e.tick + swingOff(p, e.tick)) * spt;
-    arr.push(e.sl ? { type: 'slide', time: tt, note: e.key + (ch.pitch || 0), dur: e.dur * spt } : { type: 'on', time: tt, note: e.key + (ch.pitch || 0), vel: e.vel, dur: e.dur * spt, id: 'r' + (n++), porta: e.po ? PORTA : 0 });
+    arr.push(e.sl ? { type: 'slide', time: tt, note: e.key + (ch.pitch || 0), dur: e.dur * spt } : { type: 'on', time: tt, note: e.key + (ch.pitch || 0), vel: e.vel, dur: e.dur * spt, id: 'r' + (n++), porta: e.po ? PORTA : 0, pan: e.pn || 0, fine: e.fp || 0 });
   }
   const g = new Graph(oc, p, app.samples, { offline: true, pre });
   if (mode === 'song') { scheduleAuto(g, p, 0, L, t => t * spt, false, g.autoSet); }
@@ -300,7 +348,7 @@ export async function renderProject(app, { mode = 'song', loops = 4, tail = 3 } 
     const t = (e.tick + swingOff(p, e.tick)) * spt;
     if (e.kind === 'clip') c.inst.playClip?.(t, e.off * spt, e.dur * spt);
     else if (e.sl) c.inst.slide?.(t, e.key + (c.ch.pitch || 0), e.dur * spt);
-    else c.inst.noteOn(t, e.key + (c.ch.pitch || 0), e.vel, e.dur * spt, undefined, e.po ? { porta: PORTA } : undefined);
+    else c.inst.noteOn(t, e.key + (c.ch.pitch || 0), e.vel, e.dur * spt, undefined, noteOpt(e));
   }
   return oc.startRendering();
 }

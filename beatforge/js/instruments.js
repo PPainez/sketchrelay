@@ -3,7 +3,7 @@ import { FX_DEFS } from './fx.js';
 import { reverseBuffer } from './fx.js';
 import { SlicerInst, SLICER_DEF } from './slicer.js';
 
-export const SAMPLER_DEF = { root: 60, keytrack: 1, oneshot: 1, reverse: 0, start: 0, semi: 0, fine: 0, attack: 0.001, decay: 0, sustain: 1, release: 0.04, cutoff: 20000, res: 0.7, gain: 1, choke: 0 };
+export const SAMPLER_DEF = { trim: 0, root: 60, keytrack: 1, oneshot: 1, reverse: 0, start: 0, semi: 0, fine: 0, attack: 0.001, decay: 0, sustain: 1, release: 0.04, cutoff: 20000, res: 0.7, gain: 1, choke: 0 };
 
 export const WC_DEF = {
   A_on: 1, A_tab: 0, A_pos: 0.66, A_uni: 1, A_det: 0.25, A_wid: 0.8, A_oct: 0, A_semi: 0, A_fine: 0, A_pan: 0, A_lvl: 0.75,
@@ -165,6 +165,17 @@ export function defaultParams(type, preset) {
 }
 
 let VID = 0;
+// Trim: skip quiet lead-in and cut the quiet tail. 0 = off; turning it up raises the silence threshold (-70 dB → -15 dB).
+const TRIMC = new WeakMap();
+export function trimInfo(b, trim) {
+  if (!b || !(trim > 0)) return [0, b ? b.duration : 0];
+  let m = TRIMC.get(b); if (!m) TRIMC.set(b, m = new Map()); const k = Math.round(trim * 100); if (m.has(k)) return m.get(k);
+  const th = Math.pow(10, (-70 + Math.min(1, trim) * 55) / 20), n = b.length, chs = Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i));
+  const loud = i => { for (const d of chs) if (d[i] > th || d[i] < -th) return true; return false; };
+  let a = 0; while (a < n && !loud(a)) a++; let e = n - 1; while (e > a && !loud(e)) e--;
+  const r = a >= n ? [0, b.duration] : [Math.max(0, a - 16) / b.sampleRate, Math.min(n, e + 64) / b.sampleRate];
+  m.set(k, r); return r;
+}
 class Sampler {
   constructor(ctx, ch, env) { this.ctx = ctx; this.env = env; this.output = ctx.createGain(); this.voices = new Map(); this.set(ch); }
   set(ch) { this.p = { ...SAMPLER_DEF, ...ch.params }; this.sid = ch.sampleId; }
@@ -173,23 +184,26 @@ class Sampler {
     if (this.p.reverse) return s.rev || (s.rev = reverseBuffer(s.buffer));
     return s.buffer;
   }
-  rate(key) { const p = this.p; return Math.pow(2, ((p.keytrack ? key - p.root : 0) + p.semi + p.fine / 100) / 12); }
+  rate(key, cents = 0) { const p = this.p; return Math.pow(2, ((p.keytrack ? key - p.root : 0) + p.semi + (p.fine + cents) / 100) / 12); }
   noteOn(time, key, vel, dur, id, opt) {
     const b = this.buf(); if (!b) return null;
     const c = this.ctx, p = this.p; time = Math.max(time, c.currentTime); id = id ?? ('s' + (++VID));
     const src = c.createBufferSource(); src.buffer = b;
-    const r1 = this.rate(key);
+    const r1 = this.rate(key, opt?.fine || 0);
     if (opt?.porta > 0 && this.lastKey != null && p.keytrack) { src.playbackRate.setValueAtTime(this.rate(this.lastKey), time); src.playbackRate.exponentialRampToValueAtTime(r1, time + opt.porta); }
     else src.playbackRate.value = r1;
     this.lastKey = key;
     let node = src;
     if (p.cutoff < 19900) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = p.cutoff; f.Q.value = p.res; src.connect(f); node = f; }
+    if (opt?.pan) { const pn = c.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, opt.pan)); node.connect(pn); node = pn; }
     const gn = c.createGain(); node.connect(gn); gn.connect(this.output);
     const pk = Math.max(0.0001, vel * p.gain), a = Math.max(0.001, p.attack);
     gn.gain.setValueAtTime(0, time); gn.gain.linearRampToValueAtTime(pk, time + a);
     if (p.sustain < 1 && p.decay > 0) gn.gain.setTargetAtTime(pk * p.sustain, time + a, p.decay / 4);
-    src.start(time, Math.min(b.duration - 0.001, p.start * b.duration));
-    const v = { src, g: gn, ended: false, key, t0: time }; v.kill = t => this.release(v, t, 0.01);
+    const [lead, tend] = trimInfo(b, p.trim), off = Math.min(b.duration - 0.001, Math.max(lead, p.start * b.duration));
+    src.start(time, off);
+    const v = { src, g: gn, ended: false, key, t0: time };
+    if (p.trim > 0 && tend < b.duration && tend > off) { v.stopAt = time + (tend - off) / r1 + 0.003; gn.gain.setTargetAtTime(0, v.stopAt - 0.006, 0.0015); try { src.stop(v.stopAt); } catch { /* */ } } v.kill = t => this.release(v, t, 0.01);
     this.voices.set(id, v);
     if (p.choke > 0) { this.env.choke(p.choke, time, v); v.unreg = this.env.regChoke(p.choke, v); }
     src.onended = () => { v.ended = true; this.voices.delete(id); v.unreg?.(); try { gn.disconnect(); } catch { /* */ } };
@@ -248,7 +262,7 @@ class WSynth {
     const f = this.full(ch), s = JSON.stringify(f);
     if (s !== this.sig) { this.sig = s; this.node.port.postMessage({ type: 'params', params: f }); this.cho?.setAll({ wet: f.chorus || 0 }); }
   }
-  noteOn(t, key, vel, dur, id, opt) { id = id ?? ('n' + (++VID)); this.node.port.postMessage({ type: 'on', time: t, note: key, vel, dur: dur ?? -1, id, porta: opt?.porta || 0 }); return id; }
+  noteOn(t, key, vel, dur, id, opt) { id = id ?? ('n' + (++VID)); this.node.port.postMessage({ type: 'on', time: t, note: key, vel, dur: dur ?? -1, id, porta: opt?.porta || 0, pan: opt?.pan || 0, fine: opt?.fine || 0 }); return id; }
   slide(t, key, dur) { this.node.port.postMessage({ type: 'slide', time: t, note: key, dur }); }
   noteOff(id, t) { this.node.port.postMessage({ type: 'off', id, time: t ?? this.ctx.currentTime }); }
   panic() { this.node.port.postMessage({ type: 'panic' }); }

@@ -87,8 +87,9 @@ export function initAutomation(app) {
     W.body.append(h('div', { class: 'plug-body au' }, h('div', { class: 'plug-bar' }, h('b', { class: 'brand au-b' }, 'AUTOMATION'), shapeSel, snapSel, rename,
       h('button', { class: 'btn sm', onclick: () => { app.p.mode = 'song'; app.touch('mode'); app.engine.restart(); toast('Switched to SONG mode'); } }, 'Play in song mode')),
       cv, h('div', { class: 'fx-tip' }, 'Click to add or drag points · right-click a point to delete · Shift-drag ignores snap · stretch the clip in the playlist to change its length')));
-    const tick = () => { if (!cv.isConnected) return; if (app.engine.playing) draw(); requestAnimationFrame(tick); };
-    W.open(); requestAnimationFrame(tick);
+    let tk = 0, run = false; const tick = () => { if (!cv.isConnected || !app.engine.playing) { run = false; return; } if (!document.hidden && (tk++ & 1) === 0) draw(); requestAnimationFrame(tick); };
+    const offT = app.on('transport', () => { if (!cv.isConnected) { offT(); return; } draw(); if (!run && app.engine.playing) { run = true; requestAnimationFrame(tick); } });
+    W.open(); if (app.engine.playing) { run = true; requestAnimationFrame(tick); }
   }
   app.openAutomation = openEditor;
 }

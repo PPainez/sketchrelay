@@ -60,7 +60,7 @@ class BaseSynth extends AudioWorkletProcessor {
     };
   }
   enq(d) {
-    if (d.type === 'on') { this.q.push({ type: 'on', time: d.time, id: d.id, note: d.note, vel: d.vel, porta: d.porta || 0 }); if (d.dur > 0) this.q.push({ type: 'off', time: d.time + d.dur, id: d.id }); }
+    if (d.type === 'on') { this.q.push({ type: 'on', time: d.time, id: d.id, note: d.note, vel: d.vel, porta: d.porta || 0, pan: d.pan || 0, fine: d.fine || 0 }); if (d.dur > 0) this.q.push({ type: 'off', time: d.time + d.dur, id: d.id }); }
     else if (d.type === 'slide') this.q.push({ type: 'slide', time: d.time, note: d.note, dur: d.dur });
     else this.q.push({ type: 'off', time: d.time, id: d.id });
   }
@@ -116,17 +116,17 @@ class Wavecraft extends BaseSynth {
     this.uA = uniSet(p.A_uni, p.A_det || 0, p.A_wid ?? 0.8, p.A_pan || 0); this.uB = uniSet(p.B_uni, p.B_det || 0, p.B_wid ?? 0.8, p.B_pan || 0);
   }
   noteOn(e) {
-    const p = this.p, f = mtof(e.note);
+    const p = this.p, f = mtof(e.note) * (e.fine ? Math.pow(2, e.fine / 1200) : 1);
     if (p.V_mono) {
       const v = this.vs.find(v => !v.rel);
-      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (e.porta > 0) v.gl = e.porta / 3; else if (!(p.V_glide > 0)) v.f = f; v.e1.st = 0; v.e2.st = 0; this.lastF = f; return; }
+      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; v.pl = Math.min(1, 1 - (e.pan || 0)); v.pr = Math.min(1, 1 + (e.pan || 0)); if (e.porta > 0) v.gl = e.porta / 3; else if (!(p.V_glide > 0)) v.f = f; v.e1.st = 0; v.e2.st = 0; this.lastF = f; return; }
     }
     const poly = p.V_mono ? 1 : Math.max(1, (p.V_poly | 0) || 8);
     let act = 0; for (const v of this.vs) if (!v.rel) act++;
     if (act >= poly) for (const v of this.vs) if (!v.rel) { v.rel = true; v.fast = true; v.e1.st = 3; v.e2.st = 3; break; }
     if (this.vs.length > 40) this.vs.shift();
     const v = {
-      id: e.id, note: e.note, vel: e.vel, f: (p.V_glide > 0 && this.lastF) ? this.lastF : f, tf: f,
+      id: e.id, note: e.note, vel: e.vel, f: (p.V_glide > 0 && this.lastF) ? this.lastF : f, tf: f, pl: Math.min(1, 1 - (e.pan || 0)), pr: Math.min(1, 1 + (e.pan || 0)),
       e1: { st: 0, v: 0 }, e2: { st: 0, v: 0 }, rel: false, fast: false,
       pa: new Float64Array(8), pb: new Float64Array(8), ps: 0, fs: new Float64Array(8),
       oa: { a: null, b: null, x: 0, inc: 0, lvl: 0 }, ob: { a: null, b: null, x: 0, inc: 0, lvl: 0 }, fc: { a1: 0, a2: 0, a3: 0, k: 2 }
@@ -194,7 +194,7 @@ class Wavecraft extends BaseSynth {
         else { l = svf(fc, fs, 0, l, fm); r = svf(fc, fs, 2, r, fm); }
       }
       const a = envTick(v.e1, c1, s1); envTick(v.e2, c2, s2);
-      L[i] += l * a * g; R[i] += r * a * g;
+      L[i] += l * a * g * v.pl; R[i] += r * a * g * v.pr;
     }
   }
 }
@@ -221,15 +221,15 @@ class Zenith extends BaseSynth {
     }
   }
   noteOn(e) {
-    const p = this.p, f = mtof(e.note);
+    const p = this.p, f = mtof(e.note) * (e.fine ? Math.pow(2, e.fine / 1200) : 1);
     if (p.mono) {
       const v = this.vs.find(v => !v.rel);
-      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (e.porta > 0) v.gl = e.porta / 3; else if (!(p.porta > 0)) v.f = f; for (const s of v.ps) { s.ae.st = 0; s.fe.st = 0; s.ie = 1; s.pv = 1; } this.lastF = f; return; }
+      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; v.pl = Math.min(1, 1 - (e.pan || 0)); v.pr = Math.min(1, 1 + (e.pan || 0)); if (e.porta > 0) v.gl = e.porta / 3; else if (!(p.porta > 0)) v.f = f; for (const s of v.ps) { s.ae.st = 0; s.fe.st = 0; s.ie = 1; s.pv = 1; } this.lastF = f; return; }
     }
     const poly = p.mono ? 1 : 12; let act = 0; for (const v of this.vs) if (!v.rel) act++;
     if (act >= poly) for (const v of this.vs) if (!v.rel) { v.rel = true; v.fast = true; this.release(v); break; }
     if (this.vs.length > 40) this.vs.shift();
-    const v = { id: e.id, note: e.note, vel: e.vel, f: (p.porta > 0 && this.lastF) ? this.lastF : f, tf: f, rel: false, fast: false, ps: [] };
+    const v = { id: e.id, note: e.note, vel: e.vel, f: (p.porta > 0 && this.lastF) ? this.lastF : f, tf: f, rel: false, fast: false, ps: [], pl: Math.min(1, 1 - (e.pan || 0)), pr: Math.min(1, 1 + (e.pan || 0)) };
     for (let i = 0; i < 4; i++) v.ps.push({ ph: 0, ph2: 0, ss: Float64Array.from(SS, () => Math.random()), fs: new Float64Array(4), fe: { st: 0, v: 0 }, ae: { st: 0, v: 0 }, ie: 1, pv: 1, fc: { a1: 0, a2: 0, a3: 0, k: 2 } });
     this.porta(v, e); this.lastF = f; this.vs.push(v);
   }
@@ -276,7 +276,7 @@ class Zenith extends BaseSynth {
         x = ft === 1 ? svf(fcs, fst, 2, svf(fcs, fst, 0, x, 0), 0) : svf(fcs, fst, 0, x, ft);
         envTick(s.fe, fcE, fsus);
         const a = envTick(s.ae, ac, as) * g;
-        L[i] += x * a * P.gl; R[i] += x * a * P.gr;
+        L[i] += x * a * P.gl * v.pl; R[i] += x * a * P.gr * v.pr;
       }
     }
   }
