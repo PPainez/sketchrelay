@@ -32,15 +32,17 @@ export function initPlaylist(app) {
   function renderPick() {
     const isSel = (k, r) => st.src && st.src.kind === k && st.src.ref === r;
     const item = (k, ref, icon, name, color, opts = {}) => {
-      const el = h('div', { class: 'pk-it' + (isSel(k, ref) ? ' sel' : '') + (opts.cur ? ' cur' : ''), draggable: true, title: opts.title || 'Click to select · drag into the playlist · right-click for options' },
-        h('span', { class: 'pk-ic', style: { color } }, icon), h('span', { class: 'pk-nm' }, name));
+      const pv = h('canvas', { class: 'pk-pv' });
+      const el = h('div', { class: 'pk-it' + (isSel(k, ref) ? ' sel' : '') + (opts.cur ? ' cur' : ''), draggable: 'true', title: opts.title || 'Click to select · drag into the playlist · right-click for options' },
+        h('div', { class: 'pk-row' }, h('span', { class: 'pk-ic', style: { color } }, icon), h('span', { class: 'pk-nm' }, name)), pv);
+      pvQueue.push([pv, k, ref, color]);
       el.addEventListener('dragstart', e => setDrag(e, opts.drag || { kind: 'pclip', src: { kind: k, ref }, name }));
       el.onclick = () => { opts.click ? opts.click() : (st.src = { kind: k, ref }, k === 'pattern' && app.p.cur !== ref ? (app.p.cur = ref, app.touch('pattern')) : (refreshSrc(), renderPick())); };
       if (opts.dbl) el.ondblclick = opts.dbl;
       if (opts.menu) el.oncontextmenu = e => { e.preventDefault(); opts.menu(e); };
       return el;
     };
-    const sec = t => h('div', { class: 'pk-sec' }, t), out = [];
+    const sec = t => h('div', { class: 'pk-sec' }, t), out = []; pvQueue = [];
     out.push(sec('Patterns'));
     for (const p of app.p.patterns) {
       const ren = async () => { const n = await askText('Pattern name', p.name); if (n) { p.name = n; app.commit('patterns'); } };
@@ -60,6 +62,25 @@ export function initPlaylist(app) {
       for (const id of ids) { const s = app.samples.get(id); out.push(item('sample', id, '◉', s.name || id, '#c9a7ff', { title: 'Click to preview · drag into the playlist as an audio clip or into the channel rack', drag: { kind: 'sample', id, name: s.name }, click: () => app.engine.previewSample(id), menu: e => popup(e.clientX, e.clientY, [{ title: s.name || id }, { label: 'Preview', fn: () => app.engine.previewSample(id) }, { label: 'Add as audio clip to picker', fn: () => { const ch = app.audioClipChannel(id); st.src = { kind: 'audio', ref: ch.id }; app.commit('channels'); } }]) })); }
     }
     pickList.replaceChildren(...out);
+    requestAnimationFrame(() => { for (const [cvp, k, ref, color] of pvQueue) drawPreview(cvp, k, ref, color); });
+  }
+  // Mini previews: patterns show their notes, audio shows the waveform, automation shows the curve.
+  let pvQueue = [];
+  function drawPreview(pv, k, ref, color) {
+    if (!pv.isConnected) return;
+    const { c, w, h: H } = fitCanvas(pv); c.fillStyle = '#101418'; c.fillRect(0, 0, w, H);
+    if (k === 'pattern') {
+      const pat = getPat(app.p, ref); if (!pat) return; const PL = patLen(pat) || BAR; let lo = 127, hi = 0, any = false;
+      for (const id in pat.notes) for (const n of pat.notes[id]) { lo = Math.min(lo, n.k); hi = Math.max(hi, n.k); any = true; }
+      if (!any) { c.fillStyle = '#3a424c'; c.font = '9px system-ui'; c.fillText('empty', 4, H - 4); return; }
+      const span = Math.max(6, hi - lo + 1), rh = Math.max(1.5, (H - 4) / span);
+      for (const id in pat.notes) { const ch = app.chan(id); c.fillStyle = ch?.color || '#8fb7ff'; for (const n of pat.notes[id]) c.fillRect(1 + n.t / PL * (w - 2), 2 + (hi - n.k) / span * (H - 4 - rh) , Math.max(1.5, n.d / PL * (w - 2) - 0.5), rh); }
+    } else if (k === 'audio' || k === 'sample') {
+      const s = app.samples.get(k === 'audio' ? app.chan(ref)?.sampleId : ref); if (s?.buffer) drawWave(c, s.buffer, 0, 1, w, H - 2, color);
+    } else if (k === 'auto') {
+      const a = app.p.autos.find(x => x.id === ref); if (!a) return; const L = autoLen(a);
+      c.strokeStyle = color; c.lineWidth = 1.5; c.beginPath(); for (let x = 0; x <= w; x += 2) { const y = 2 + (1 - autoValue(a.pts, x / w * L)) * (H - 4); x ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke();
+    }
   }
   const dirty = () => { st.dirty = true; };
 
