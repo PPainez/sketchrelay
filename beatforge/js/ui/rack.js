@@ -21,12 +21,12 @@ export function initRack(app) {
   const list = h('div', { class: 'rack-list' });
   const drop = h('div', { class: 'rack-drop' }, 'Drop samples, a kit folder, or an instrument here to add channels');
   W.body.append(list, drop);
-  const minis = [];
+  const minis = []; let miniDirty = true;
 
   function render() {
     const pat = app.pat(); stepsSel.value = String(pat.steps); swing.set(app.p.swing);
     W.setTitle('Channel rack — ' + pat.name);
-    minis.length = 0; const els = [];
+    minis.length = 0; miniDirty = true; const els = [];
     for (const ch of app.p.channels) { const r = row(ch, pat); els.push(r); if (graphOn && ch.id === app.p.sel) { const g = graph(ch, pat, r); if (g) els.push(g); } }
     list.replaceChildren(...els);
   }
@@ -39,8 +39,8 @@ export function initRack(app) {
       e.preventDefault(); const soloed = !ch.mute && app.p.channels.every(c => c === ch || c.mute);
       for (const c of app.p.channels) c.mute = soloed ? false : c !== ch; app.commit('chan');
     };
-    const pan = knob({ hl: ch.name + ' pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 20, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'pan' }, e), onInput: v => { ch.pan = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
-    const vol = knob({ hl: ch.name + ' volume', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 20, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'vol' }, e), onInput: v => { ch.vol = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
+    const pan = knob({ hl: ch.name + ' pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 20, menu: (e, x) => app.autoMenu({ t: 'chan', id: ch.id, k: 'pan' }, e, x), onInput: v => { ch.pan = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
+    const vol = knob({ hl: ch.name + ' volume', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 20, menu: (e, x) => app.autoMenu({ t: 'chan', id: ch.id, k: 'vol' }, e, x), onInput: v => { ch.vol = v; app.touch('param'); }, onCommit: () => app.commit('chan') });
     const mix = numbox({ value: ch.mixer, min: 0, max: app.p.mixer.length - 1, title: 'Mixer track', fmt: v => v === 0 ? 'M' : String(v), cls: 'mixnum', onCommit: v => { ch.mixer = v; app.commit('chan'); } });
     const name = h('button', { class: 'cname', style: { '--c': ch.color }, title: (INST_NAMES[ch.type] || ch.type) + ' — click to open, right-click for options' }, ch.name);
     name.onclick = () => { app.p.sel = ch.id; app.touch('sel'); app.openChannel(ch.id); };
@@ -189,7 +189,7 @@ export function initRack(app) {
 
   let lastStep = -1;
   function frame(pos) {
-    minis.forEach(f => f()); minis.length = minis.length; // redraw minis cheaply each frame they exist
+    if (miniDirty && minis.length) { minis.forEach(f => f()); miniDirty = false; }
     const ph = app.patternPlayhead(app.p.cur, pos); const s = ph == null ? -1 : Math.floor(ph / STEP);
     if (s !== lastStep) {
       list.querySelectorAll('.stp.ph').forEach(b => b.classList.remove('ph'));
@@ -197,7 +197,8 @@ export function initRack(app) {
       lastStep = s;
     }
   }
-  app.on('change', w => { if (w !== 'param' && w !== 'notes-live') render(); });
+  app.on('change', w => { if (w === 'notes-live') miniDirty = true; else if (w !== 'param') render(); });
+  W.onResize(() => { miniDirty = true; });
   render();
   return { W, render, frame };
 }

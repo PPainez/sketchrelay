@@ -268,6 +268,44 @@ app.exportStems = async () => {
   } catch (e) { console.error(e); toast('Stem export failed: ' + e.message); }
   finally { ov.remove(); }
 };
+/* ---- mixer: move inserts, clipboard, presets ---- */
+app.swapInserts = (i, j) => {
+  const m = app.p.mixer; if (i < 1 || j < 1 || i >= m.length || j >= m.length || i === j) return;
+  [m[i], m[j]] = [m[j], m[i]];
+  const map = x => (x === i ? j : x === j ? i : x);
+  for (const ch of app.p.channels) ch.mixer = map(ch.mixer);
+  for (const s of m) s.route = map(s.route | 0);
+  for (const a of app.p.autos) if (a.target?.t === 'mix') a.target.i = map(a.target.i);
+};
+app.moveInsert = (from, to) => {
+  const m = app.p.mixer; to = Math.max(1, Math.min(m.length - 1, to)); if (from < 1 || from === to) return from;
+  const d = to > from ? 1 : -1; for (let k = from; k !== to; k += d) app.swapInserts(k, k + d);
+  closeFxWins(); app.commit('mixer'); return to;
+};
+function closeFxWins() { document.querySelectorAll('.win[data-id^="fx:"] .wx').forEach(b => b.click()); }
+app.closeFxWins = closeFxWins;
+// Clipboard: real system clipboard as JSON text when allowed, plus an in-app fallback.
+app.clip = null;
+app.clipCopy = (kind, data, label) => {
+  const payload = { beatforge: kind, data: JSON.parse(JSON.stringify(data)) };
+  app.clip = payload;
+  navigator.clipboard?.writeText(JSON.stringify(payload)).catch(() => {});
+  toast('Copied ' + label);
+};
+app.clipRead = async kind => {
+  try { const t = await navigator.clipboard?.readText(); if (t) { const o = JSON.parse(t); if (o?.beatforge === kind) return JSON.parse(JSON.stringify(o.data)); } } catch { /* blocked or not JSON */ }
+  return app.clip?.beatforge === kind ? JSON.parse(JSON.stringify(app.clip.data)) : null;
+};
+app.trackState = i => { const s = app.p.mixer[i]; return { vol: s.vol, pan: s.pan, sep: s.sep || 0, fx: s.fx }; };
+app.applyTrackState = (i, st, label) => {
+  const s = app.p.mixer[i]; if (!s || !st) return;
+  s.vol = st.vol ?? 1; s.pan = st.pan ?? 0; s.sep = st.sep ?? 0; s.fx = Array.from({ length: 8 }, (_, k) => st.fx?.[k] ? JSON.parse(JSON.stringify(st.fx[k])) : null);
+  closeFxWins(); app.commit('mixer'); if (label) toast(label);
+};
+const CKEY = 'bf_mixer_presets';
+app.mixerPresets = () => { try { return JSON.parse(localStorage.getItem(CKEY)) || []; } catch { return []; } };
+app.saveMixerPreset = (name, st) => { const a = app.mixerPresets().filter(x => x.name !== name); a.push({ name, st: JSON.parse(JSON.stringify(st)) }); a.sort((x, y) => x.name.localeCompare(y.name)); try { localStorage.setItem(CKEY, JSON.stringify(a)); } catch { /* */ } app.emit('change', 'presets'); };
+app.deleteMixerPreset = name => { try { localStorage.setItem(CKEY, JSON.stringify(app.mixerPresets().filter(x => x.name !== name))); } catch { /* */ } app.emit('change', 'presets'); };
 app.linkFreeInsert = id => { const ch = app.chan(id); if (ch) { link(ch); app.commit('chan'); } };
 app.addFxToSelected = type => { const ch = app.chan(app.p.sel); const i = ch?.mixer || 0; const k = app.p.mixer[i].fx.findIndex(x => !x); if (k < 0) { toast('No free FX slot on that track'); return; } app.p.mixer[i].fx[k] = { type, on: true, mix: 1, params: fxDefaults(type) }; app.commit('mixer'); app.views.mixer.select(i); app.showWin('mixer'); app.openFx(i, k); };
 app.newPattern = () => { const p = newPattern(app.p); app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
@@ -350,7 +388,7 @@ function buildTop() {
   const prevP = h('button', { class: 'tbtn pat-step', title: 'Previous pattern' }, '‹'), nextP = h('button', { class: 'tbtn pat-step', title: 'Next pattern' }, '›'), addP = h('button', { class: 'tbtn', title: 'New pattern' }, '＋');
   const stepPat = d => { const a = app.p.patterns, i = a.findIndex(p => p.id === app.p.cur); app.p.cur = a[(i + d + a.length) % a.length].id; app.touch('pattern'); };
   prevP.onclick = () => stepPat(-1); nextP.onclick = () => stepPat(1); addP.onclick = app.newPattern;
-  const master = knob({ hl: 'Master volume', min: 0, max: 1.2, def: 0.8, value: app.p.master, unit: '%', size: 28, menu: e => app.autoMenu({ t: 'master' }, e), onInput: v => { app.p.master = v; app.touch('param'); }, onCommit: () => app.commit('master') });
+  const master = knob({ hl: 'Master volume', min: 0, max: 1.2, def: 0.8, value: app.p.master, unit: '%', size: 28, menu: (e, x) => app.autoMenu({ t: 'master' }, e, x), onInput: v => { app.p.master = v; app.touch('param'); }, onCommit: () => app.commit('master') });
   const meter = h('canvas', { class: 'top-meter', width: 70, height: 26 });
   const octBox = numbox({ value: app.kbOct, min: 1, max: 8, title: 'Computer-keyboard octave', fmt: v => 'C' + v, onInput: v => { app.kbOct = v; } });
   const midiBtn = h('button', { class: 'btn sm', title: 'Use a USB/Bluetooth MIDI keyboard' }, 'MIDI'); midiBtn.onclick = () => initMidi(midiBtn);

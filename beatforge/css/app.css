@@ -320,3 +320,55 @@ body.nobrowser #browser { display: none; }
 .eq7-k { display: flex; justify-content: space-between; gap: 2px; }
 .eq7-k .knob .kl { max-width: 34px; }
 .eq7-ks { width: 28px; }
+
+/* ---------- feel: transitions & motion ---------- */
+.btn, .tbtn, .tog, .wbtn, .mode, .tp, .cname, .led, .selbox, .zen-cat, .zen-tone, .zen-tab, .ctx-it, .fx-slot, .mx-strip, .mx-btn, .eq7-on, .eq7-band, .menu-btn, .wx, .br-row, .numbox {
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease, box-shadow .16s ease, opacity .16s ease, transform .08s ease, filter .12s ease;
+}
+.btn:active, .tbtn:active:not(:disabled), .tp:active, .wbtn:active, .mode:active, .tog:active, .mx-btn:active, .menu-btn:active { transform: translateY(1px) scale(.98); }
+.btn:hover, .wbtn:hover, .mode:hover, .tp:hover, .tog:hover { filter: brightness(1.12); }
+.stp { transition: background .08s ease, box-shadow .14s ease, transform .07s ease, filter .1s ease; }
+.stp:hover { filter: brightness(1.18); }
+.stp:active { transform: scale(.9); }
+.win:not([hidden]) { animation: bf-win-in .15s cubic-bezier(.2,.8,.3,1); }
+.win { transition: box-shadow .2s ease, border-color .2s ease; }
+.win.active { box-shadow: 0 16px 50px rgba(0,0,0,.6), 0 0 0 1px rgba(255,154,60,.18); }
+@keyframes bf-win-in { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
+.ctx { animation: bf-pop .1s ease-out; transform-origin: top left; }
+.dlg { animation: bf-win-in .16s cubic-bezier(.2,.8,.3,1); }
+.dlg-ov { animation: bf-fade .15s ease-out; }
+.toast { animation: bf-toast .22s cubic-bezier(.2,.8,.3,1); transition: opacity .3s ease, transform .3s ease; }
+.toast.out { transform: translateX(-50%) translateY(6px); }
+@keyframes bf-pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes bf-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bf-toast { from { opacity: 0; transform: translateX(-50%) translateY(10px); } to { opacity: 1; transform: translateX(-50%); } }
+.br-row:hover { background: #2a3138; }
+.fthumb { transition: box-shadow .15s ease; }
+.fader:hover .fthumb, .fader:active .fthumb { box-shadow: 0 0 0 2px rgba(255,154,60,.45); }
+.knob svg:hover .kbg { stroke: #2c3440; }
+.knob svg:active .karc { stroke: #ffb766; }
+.hslider:hover .hs-thumb { box-shadow: 0 0 0 2px rgba(79,179,255,.4); }
+.mx-strips, .br-tree, .rack, .plug-body, .mx-fx { scroll-behavior: smooth; overscroll-behavior: contain; }
+.mx-strip { transition: background-color .12s, border-color .12s, opacity .15s, transform .12s; }
+.mx-strip.idle { opacity: .72; }
+.mx-strip.idle:hover { opacity: 1; }
+.mx-strip.drop-l { box-shadow: inset 3px 0 0 var(--acc); }
+.mx-strip.drop-r { box-shadow: inset -3px 0 0 var(--acc); }
+.mx-num.grab { cursor: grab; border-radius: 4px; padding: 0 6px; }
+.mx-num.grab:hover { background: #343c46; color: var(--txt); }
+.fx-tools { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.fx-grip { width: 14px; text-align: center; color: var(--dim); font-size: 10px; cursor: grab; letter-spacing: -2px; }
+.fx-slot.empty .fx-grip { cursor: default; letter-spacing: 0; }
+.fx-slot.dragging { opacity: .4; }
+.fx-mv { display: flex; flex-direction: column; opacity: 0; transition: opacity .12s; }
+.fx-slot:hover .fx-mv { opacity: 1; }
+.tbtn.mv { font-size: 7px; line-height: 1; padding: 1px 4px; min-width: 0; height: 11px; }
+* { -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid rgba(79,179,255,.6); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+/* type-in value box */
+.typein { position: fixed; z-index: 10003; background: #262c33; border: 1px solid var(--acc); border-radius: 8px; padding: 8px; box-shadow: 0 12px 34px rgba(0,0,0,.55); animation: bf-pop .1s ease-out; min-width: 170px; }
+.typein-l { font-size: 10px; color: var(--dim); margin-bottom: 5px; text-transform: uppercase; letter-spacing: .5px; }
+.typein-i { width: 100%; background: #12161a; border: 1px solid var(--line2); border-radius: 5px; padding: 6px 8px; font: 600 14px ui-monospace, monospace; color: var(--acc); }
+.typein-e { color: #ff9a8a; font-size: 10px; margin-top: 4px; min-height: 0; }

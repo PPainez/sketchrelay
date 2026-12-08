@@ -33,8 +33,8 @@ export function initPlugins(app) {
     nameIn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') nameIn.blur(); });
     nameIn.addEventListener('change', () => { ch.name = nameIn.value || ch.name; app.commit('chan'); });
     return h('div', { class: 'ch-head' }, h('span', { class: 'ch-dot', style: { background: ch.color } }), nameIn, h('span', { class: 'ch-type' }, INST_NAMES[ch.type]),
-      knob({ label: 'Vol', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 26, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'vol' }, e), onInput: v => { ch.vol = v; touch(); }, onCommit: commit }),
-      knob({ label: 'Pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 26, menu: e => app.autoMenu({ t: 'chan', id: ch.id, k: 'pan' }, e), onInput: v => { ch.pan = v; touch(); }, onCommit: commit }),
+      knob({ label: 'Vol', min: 0, max: 1.25, def: 0.78, value: ch.vol, unit: '%', size: 26, menu: (e, x) => app.autoMenu({ t: 'chan', id: ch.id, k: 'vol' }, e, x), onInput: v => { ch.vol = v; touch(); }, onCommit: commit }),
+      knob({ label: 'Pan', min: -1, max: 1, def: 0, value: ch.pan, unit: 'pan', size: 26, menu: (e, x) => app.autoMenu({ t: 'chan', id: ch.id, k: 'pan' }, e, x), onInput: v => { ch.pan = v; touch(); }, onCommit: commit }),
       knob({ label: 'Pitch', min: -24, max: 24, def: 0, step: 1, value: ch.pitch, unit: 'st', size: 26, onInput: v => { ch.pitch = v; touch(); }, onCommit: commit }),
       h('div', { class: 'kctl' }, numbox({ value: ch.mixer, min: 0, max: app.p.mixer.length - 1, title: 'Mixer track', fmt: v => v === 0 ? 'Master' : 'Insert ' + v, onCommit: v => { ch.mixer = v; commit(); } }), h('div', { class: 'kl' }, 'Mixer')),
       h('button', { class: 'btn sm', onclick: () => app.openPiano(ch.id) }, 'Piano roll'));

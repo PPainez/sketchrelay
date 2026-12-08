@@ -6,9 +6,10 @@ import { BAR, BEAT, STEP, songLen } from '../state.js';
 
 export function initAutomation(app) {
   // Right-click menu used by knobs / faders that can be automated.
-  app.autoMenu = (target, e) => {
+  app.autoMenu = (target, e, extra = []) => {
     popup(e.clientX, e.clientY, [
       { title: autoTarget(app.p, target)?.name || 'Control' },
+      ...extra, extra.length ? '-' : null,
       { label: '〰 Create automation clip', fn: () => app.createAutomation(target) },
       ...app.p.autos.filter(a => JSON.stringify(a.target) === JSON.stringify(target)).map(a => ({ label: 'Edit “' + a.name + '”', fn: () => openEditor(a.id) }))
     ]);

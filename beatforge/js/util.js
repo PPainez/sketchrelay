@@ -65,6 +65,50 @@ export function fmtParam(o, v) {
   return v.toFixed(2) + (u ? ' ' + u : '');
 }
 
+/* ---------- typed values (right-click → Type in value) ---------- */
+// Understands things like "1.2k", "800 hz", "-3 db", "50%", "200ms", "1.5 s", "30L", "R", "+4 st".
+export function parseTyped(o, str) {
+  let t = String(str).trim().toLowerCase().replace(',', '.'); if (!t) return null;
+  const u = o.unit || '';
+  if (u === 'pan') {
+    if (t === 'c' || t === 'center' || t === 'centre') return 0;
+    const m = /^([-+]?\d*\.?\d+)?\s*%?\s*([lr])?$/.exec(t); if (!m) return null;
+    let v = m[1] == null ? 100 : parseFloat(m[1]); if (m[2] === 'l') v = -Math.abs(v); else if (m[2] === 'r') v = Math.abs(v);
+    return Math.abs(v) > 1 || m[2] || t.includes('%') ? v / 100 : v;
+  }
+  const m = /^([-+]?\d*\.?\d+)\s*(k?)\s*([a-z%:]*)$/.exec(t); if (!m) return null;
+  let v = parseFloat(m[1]) * (m[2] === 'k' ? 1000 : 1); const suf = m[3];
+  if (u === '%') return suf === '%' || Math.abs(v) > (o.max ?? 1) * 1.0001 ? v / 100 : v;
+  if (u === 's') return suf === 'ms' ? v / 1000 : v;
+  if (u === 'ms') return suf === 's' ? v * 1000 : v;
+  if (u === 'gain') return suf === 'x' ? v : (v <= -100 ? 0 : Math.pow(10, v / 20)); // typed in dB
+  return v;
+}
+export function typeIn(e, o, cur, apply) {
+  const box = h('div', { class: 'typein' }), lab = h('div', { class: 'typein-l' }, (o.label || o.hl || 'Value') + (o.unit && o.unit !== 'pan' && o.unit !== 'gain' ? ' (' + o.unit + ')' : o.unit === 'gain' ? ' (dB)' : ''));
+  const shown = o.unit === 'gain' ? (cur <= 0.00001 ? '-inf' : (20 * Math.log10(cur)).toFixed(2)) : o.unit === '%' ? String(+(cur * 100).toFixed(2)) : o.unit === 'pan' ? String(Math.round(cur * 100)) : String(+(+cur).toFixed(4));
+  const inp = h('input', { class: 'typein-i', value: shown, spellcheck: 'false' });
+  const err = h('div', { class: 'typein-e' });
+  box.append(lab, inp, err); document.body.append(box);
+  const r = box.getBoundingClientRect();
+  box.style.left = Math.min(e.clientX, innerWidth - r.width - 6) + 'px'; box.style.top = Math.min(e.clientY, innerHeight - r.height - 6) + 'px';
+  inp.focus(); inp.select();
+  const close = () => { box.remove(); document.removeEventListener('pointerdown', out, true); };
+  const out = ev => { if (!box.contains(ev.target)) close(); };
+  setTimeout(() => document.addEventListener('pointerdown', out, true));
+  inp.addEventListener('keydown', ev => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape') close();
+    if (ev.key === 'Enter') { const v = parseTyped(o, inp.value); if (v == null || isNaN(v)) { err.textContent = 'Try e.g. ' + ({ Hz: '1.2k or 800', dB: '-3', '%': '50', s: '0.25 or 250ms', ms: '120', pan: '30L, C or 20R', gain: '-6 (dB)' }[o.unit] || 'a number'); return; } apply(clamp(v, o.min, o.max)); close(); }
+  });
+}
+// Right-click menu shared by knobs, faders and sliders.
+function ctlMenu(e, o, get, setAndCommit) {
+  e.preventDefault(); e.stopPropagation();
+  const items = [{ label: 'Type in value…', fn: () => typeIn(e, o, get(), setAndCommit) }, { label: 'Reset to default', fn: () => setAndCommit(o.def ?? o.min) }];
+  if (o.menu) o.menu(e, items); else popup(e.clientX, e.clientY, [{ title: (o.label || o.hl || 'Control') + ': ' + fmtParam(o, get()) }, ...items]);
+}
+
 /* ---------- knob ---------- */
 export function knob(o) {
   const S = o.size || 34; const m = mapper(o);
@@ -98,7 +142,7 @@ export function knob(o) {
   svg.addEventListener('dblclick', e => { e.stopPropagation(); setV(def, true); o.onCommit?.(v); });
   svg.addEventListener('wheel', e => { e.preventDefault(); setV(m.v(clamp(m.n(v) - Math.sign(e.deltaY) * (e.shiftKey ? 0.005 : 0.025), 0, 1)), true); clearTimeout(el._wt); el._wt = setTimeout(() => o.onCommit?.(v), 350); }, { passive: false });
   hintable(el, txt);
-  if (o.menu) el.addEventListener('contextmenu', e => { e.preventDefault(); o.menu(e); });
+  el.addEventListener('contextmenu', e => ctlMenu(e, o, () => v, nv => { setV(nv, true); v = clamp(nv, o.min, o.max); draw(); o.onInput?.(v); o.onCommit?.(v); }));
   el.set = nv => { v = nv; draw(); }; el.get = () => v;
   draw(); return el;
 }
@@ -118,7 +162,7 @@ export function fader(o) {
   el.addEventListener('dblclick', () => { setV(def, true); o.onCommit?.(v); });
   el.addEventListener('wheel', e => { e.preventDefault(); setV(m.v(clamp(m.n(v) - Math.sign(e.deltaY) * 0.02, 0, 1)), true); clearTimeout(el._wt); el._wt = setTimeout(() => o.onCommit?.(v), 350); }, { passive: false });
   hintable(el, txt);
-  if (o.menu) el.addEventListener('contextmenu', e => { e.preventDefault(); o.menu(e); });
+  el.addEventListener('contextmenu', e => ctlMenu(e, o, () => v, nv => { v = clamp(nv, o.min, o.max); draw(); o.onInput?.(v); o.onCommit?.(v); }));
   el.set = nv => { v = nv; draw(); }; draw(); return el;
 }
 
@@ -136,7 +180,8 @@ export function hslider(o) {
   el.addEventListener('pointermove', e => drag && setFrom(e.clientX));
   el.addEventListener('pointerup', () => { if (drag) { drag = false; o.onCommit?.(v); } });
   el.addEventListener('dblclick', () => { v = def; draw(); o.onInput?.(v); o.onCommit?.(v); });
-  hintable(el, txt); el.set = x => { v = x; draw(); }; draw(); return el;
+  hintable(el, txt); el.addEventListener('contextmenu', e => ctlMenu(e, { ...o, unit: o.unit }, () => v, nv => { v = clamp(nv, o.min, o.max); draw(); o.onInput?.(v); o.onCommit?.(v); }));
+  el.set = x => { v = x; draw(); }; draw(); return el;
 }
 
 /* ---------- draggable number box ---------- */

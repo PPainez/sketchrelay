@@ -5,7 +5,7 @@ import { FX_DEFS } from '../fx.js';
 import { WC_PRESETS, WC_DEF, ZEN_TONES, zenParams, INST_NAMES } from '../instruments.js';
 import { dbDel } from '../state.js';
 
-const ORDER = ['Current project', 'Instruments', 'Wavecraft Presets', 'Zenith Tones', 'Packs', 'My Samples', 'Effects', 'Impulses'];
+const ORDER = ['Current project', 'Instruments', 'Wavecraft Presets', 'Zenith Tones', 'Packs', 'My Samples', 'Effects', 'Mixer Presets', 'Impulses'];
 const LS = (k, d) => { try { const v = localStorage.getItem('bf_br_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const SS = (k, v) => { try { localStorage.setItem('bf_br_' + k, JSON.stringify(v)); } catch { /* */ } };
 
@@ -99,6 +99,7 @@ export function initBrowser(app) {
     for (const pr of WC_PRESETS) add('Wavecraft Presets/' + pr.name, { kind: 'inst', type: 'wavecraft', preset: pr.name, name: pr.name, icon: '◈' });
     for (const t of ZEN_TONES) add('Zenith Tones/' + t.cat + '/' + t.name, { kind: 'inst', type: 'zenith', preset: t.name, cat: t.cat, name: t.name, icon: '◆' });
     for (const k in FX_DEFS) add('Effects/' + FX_DEFS[k].name, { kind: 'fx', type: k, name: FX_DEFS[k].name, icon: '✦' });
+    for (const pr of app.mixerPresets?.() || []) add('Mixer Presets/' + pr.name, { kind: 'mxpreset', name: pr.name, icon: '☰', sub: pr.st.fx.filter(Boolean).length + ' fx' });
     for (const s of app.samples.values()) add(s.path, { kind: 'sample', id: s.id, name: s.name, icon: s.kind === 'ir' ? '≋' : '♪', user: !s.factory });
     if (![...app.samples.values()].some(s => !s.factory)) add('My Samples/(drop audio files or folders here)', { kind: 'none', name: 'Drop audio files or folders here', icon: '⤓' });
     return top;
@@ -121,6 +122,7 @@ export function initBrowser(app) {
     else if (it.kind === 'pattern') app.showWin('rack');
     else if (it.kind === 'channel') app.openChannel(it.id);
     else if (it.kind === 'fx') app.addFxToSelected(it.type);
+    else if (it.kind === 'mxpreset') { const pr = app.mixerPresets().find(x => x.name === it.name), i = app.chan(app.p.sel)?.mixer || 0; if (pr) app.applyTrackState(i, pr.st, `Loaded “${pr.name}” on ${i ? 'Insert ' + i : 'Master'}`); }
   }
   function toggleFolder(path, force) {
     const isOpen = open.has(path), want = force ?? !isOpen;
@@ -148,8 +150,9 @@ export function initBrowser(app) {
     else if (it.kind === 'sample') { const s = app.samples.get(it.id), b = s?.buffer; pvName.textContent = it.name; pvMeta.textContent = b ? `${b.duration.toFixed(2)} s · ${b.numberOfChannels === 1 ? 'mono' : 'stereo'} · ${Math.round(b.sampleRate / 100) / 10} kHz · ${s.factory ? 'factory' : 'your sample'}` : ''; }
     else if (it.kind === 'inst') { pvName.textContent = it.name; pvMeta.textContent = (INST_NAMES[it.type] || it.type) + (it.preset ? ' preset' : '') + (it.cat ? ' · ' + it.cat : '') + ' · Enter adds it to the rack'; }
     else if (it.kind === 'fx') { pvName.textContent = it.name; pvMeta.textContent = 'Effect · Enter adds it to the selected channel’s mixer track'; }
+    else if (it.kind === 'mxpreset') { pvName.textContent = it.name; pvMeta.textContent = 'Mixer preset · drag onto a mixer track, or Enter to load it on the selected channel’s track'; }
     else { pvName.textContent = it.name; pvMeta.textContent = it.kind === 'pattern' ? 'Pattern · drag into the playlist' : it.kind === 'channel' ? 'Channel · Enter opens it' : ''; }
-    addB.textContent = it?.kind === 'fx' ? '＋ Mixer' : it?.kind === 'channel' || it?.kind === 'pattern' ? 'Open' : !it ? 'Open' : '＋ Rack';
+    addB.textContent = it?.kind === 'fx' || it?.kind === 'mxpreset' ? '＋ Mixer' : it?.kind === 'channel' || it?.kind === 'pattern' ? 'Open' : !it ? 'Open' : '＋ Rack';
     pvDirty = true;
   }
   let pvDirty = true;
