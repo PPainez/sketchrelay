@@ -469,3 +469,5 @@ body.booting .hm-acts, body.booting .hm-body { opacity: .45; pointer-events: non
 .hm-swc { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .hm-swc.on { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.2); }
 .logo.home-link { cursor: pointer; } .logo.home-link:hover b { text-decoration: underline; }
+.kb-tog { font-size: 15px; padding: 2px 8px; opacity: .55; }
+.kb-tog.on { opacity: 1; color: var(--acc); border-color: var(--acc); }

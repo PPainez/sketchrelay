@@ -20,7 +20,7 @@ import { renderHome, homeGet, homePut, projectDialog, summarize, PROJECT_COLORS 
 const PKEY = 'bf_project_v2';
 const bus = new EventTarget();
 const app = window.BF = {
-  p: null, samples: new Map(), engine: null, activeWin: null, rec: false, kbOct: 5, views: {},
+  p: null, samples: new Map(), engine: null, activeWin: null, rec: false, kbOct: 5, views: {}, kbOn: localStorage.getItem('bf_kb') !== '0', liveKeys: new Map(),
   on(t, fn) { const l = e => fn(e.detail); bus.addEventListener(t, l); return () => bus.removeEventListener(t, l); },
   emit(t, d) { bus.dispatchEvent(new CustomEvent(t, { detail: d })); },
   pat() { return getPat(app.p, app.p.cur) || app.p.patterns[0]; },
@@ -443,6 +443,8 @@ function buildTop() {
   prevP.onclick = () => stepPat(-1); nextP.onclick = () => stepPat(1); addP.onclick = app.newPattern;
   const master = knob({ hl: 'Master volume', min: 0, max: 1.2, def: 0.8, value: app.p.master, unit: '%', size: 28, menu: (e, x) => app.autoMenu({ t: 'master' }, e, x), onInput: v => { app.p.master = v; app.touch('param'); }, onCommit: () => app.commit('master') });
   const meter = h('canvas', { class: 'top-meter', width: 70, height: 26 });
+  const kbBtn = h('button', { class: 'btn sm kb-tog' + (app.kbOn ? ' on' : ''), title: 'Play notes with your computer keyboard (Z S X D C… and Q 2 W 3 E…). Turn off to free up the letter keys.' }, '⌨');
+  kbBtn.onclick = () => { app.kbOn = !app.kbOn; localStorage.setItem('bf_kb', app.kbOn ? '1' : '0'); kbBtn.classList.toggle('on', app.kbOn); if (!app.kbOn) for (const k of [...held.keys()]) if (!String(k).startsWith('m')) liveUp(k); hint(app.kbOn ? 'Computer keyboard plays notes' : 'Computer keyboard notes off'); };
   const octBox = numbox({ value: app.kbOct, min: 1, max: 8, title: 'Computer-keyboard octave', fmt: v => 'C' + v, onInput: v => { app.kbOct = v; } });
   const midiBtn = h('button', { class: 'btn sm', title: 'Use a USB/Bluetooth MIDI keyboard' }, 'MIDI'); midiBtn.onclick = () => initMidi(midiBtn);
   const winBtn = (id, label, key) => { const b = h('button', { class: 'wbtn', title: label + (key ? ' (' + key + ')' : ''), dataset: { w: id } }, label); b.onclick = () => app.showWin(id); return b; };
@@ -453,7 +455,7 @@ function buildTop() {
       h('div', { class: 'tb-group col' }, tempo, h('span', { class: 'tb-l' }, 'BPM')), tapB, time,
       h('div', { class: 'tb-group' }, prevP, patSel, nextP, addP, patMenu),
       h('div', { class: 'tb-group wins' }, winBtn('playlist', 'Playlist', 'F5'), winBtn('rack', 'Channel rack', 'F6'), winBtn('piano', 'Piano roll', 'F7'), winBtn('mixer', 'Mixer', 'F9'), winBtn('browser', 'Browser', 'F8')),
-      h('div', { class: 'tb-group right' }, h('div', { class: 'tb-group col' }, octBox, h('span', { class: 'tb-l' }, 'Keys')), midiBtn, master, meter)),
+      h('div', { class: 'tb-group right' }, kbBtn, h('div', { class: 'tb-group col' }, octBox, h('span', { class: 'tb-l' }, 'Keys')), midiBtn, master, meter)),
     h('div', { id: 'hint' }, 'Welcome to BeatForge — hover anything for help. Space plays, Z S X D C… play the selected channel.')
   );
   setHintEl($('#hint'));
@@ -531,9 +533,11 @@ function liveDown(src, key, vel) {
   const ch = app.p.sel; if (!ch || held.has(src)) return;
   const id = app.engine.liveOn(ch, key, vel); const pos = app.engine.pos();
   held.set(src, { id, ch, key, vel, t0: pos ? app.recTick(pos) : null });
+  app.liveKeys.set(key, (app.liveKeys.get(key) || 0) + 1); app.emit('live', key);
 }
 function liveUp(src) {
   const n = held.get(src); if (!n) return; held.delete(src); app.engine.liveOff(n.ch, n.id);
+  const c = (app.liveKeys.get(n.key) || 1) - 1; if (c > 0) app.liveKeys.set(n.key, c); else app.liveKeys.delete(n.key); app.emit('live', n.key);
   if (app.rec && n.t0 != null && app.engine.playing) {
     const pos = app.engine.pos(), pat = app.pat(), L = patLen(pat); let t1 = app.recTick(pos); if (t1 < n.t0) t1 += L;
     const t = Math.round(n.t0 / STEP) * STEP % L, d = Math.max(STEP / 2, Math.round((t1 - n.t0) / (STEP / 2)) * (STEP / 2));
@@ -560,7 +564,7 @@ function keys() {
     const F = { F5: 'playlist', F6: 'rack', F7: 'piano', F8: 'browser', F9: 'mixer' }; if (F[e.key]) { e.preventDefault(); app.showWin(F[e.key]); return; }
     if (app.activeWin === 'browser' && !document.body.classList.contains('nobrowser')) { if (app.views.browser.keys(e)) { e.preventDefault(); return; } }
     else { const w = app.activeWin && getWin(app.activeWin); if (w?.keys && w.isOpen() && w.keys(e)) { e.preventDefault(); return; } }
-    if (!ctrl && !e.altKey && KEYMAP[e.code] !== undefined) { e.preventDefault(); if (!e.repeat) liveDown(e.code, app.kbOct * 12 + KEYMAP[e.code], 0.8); }
+    if (app.kbOn && !ctrl && !e.altKey && KEYMAP[e.code] !== undefined) { e.preventDefault(); if (!e.repeat) liveDown(e.code, app.kbOct * 12 + KEYMAP[e.code], 0.8); }
   });
   addEventListener('keyup', e => { if (KEYMAP[e.code] !== undefined) liveUp(e.code); });
   addEventListener('blur', () => { for (const k of [...held.keys()]) liveUp(k); });

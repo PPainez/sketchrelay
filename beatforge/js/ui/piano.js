@@ -95,10 +95,12 @@ export function initPiano(app) {
     // ruler
     c.fillStyle = '#14181d'; c.fillRect(0, 0, w, RH); c.fillStyle = '#9aa4b1'; c.font = '11px system-ui';
     for (let t = Math.floor(t0 / BAR) * BAR; t <= t1; t += BAR) { const x = gx(t); if (x < KW) continue; c.fillRect(x, RH - 8, 1, 8); c.fillText(String(t / BAR + 1), x + 3, 14); }
-    // keyboard
+    // keyboard (keys you're playing live light up)
+    const liveOn = app.liveKeys.size > 0;
+    if (liveOn) { c.save(); c.beginPath(); c.rect(KW, RH, w - KW, GH); c.clip(); c.fillStyle = 'rgba(125,255,161,.14)'; for (const k of app.liveKeys.keys()) c.fillRect(KW, gy(k), w - KW, st.rh); c.restore(); }
     c.save(); c.beginPath(); c.rect(0, RH, KW, GH); c.clip();
     for (let k = kTop; k >= kBot; k--) {
-      const y = gy(k), b = isBlack(k); c.fillStyle = st.held === k ? '#7dffa1' : b ? '#1a1d21' : '#e9ecef'; c.fillRect(b ? 0 : 0, y, b ? KW * 0.62 : KW, st.rh - 1);
+      const y = gy(k), b = isBlack(k), lit = st.held === k || (liveOn && app.liveKeys.has(k)); c.fillStyle = lit ? '#7dffa1' : b ? '#1a1d21' : '#e9ecef'; c.fillRect(b ? 0 : 0, y, b ? KW * 0.62 : KW, st.rh - 1);
       if (k % 12 === 0) { c.fillStyle = '#555'; c.font = '10px system-ui'; c.fillText(noteName(k), KW - 30, y + st.rh - 3); }
     }
     c.restore();
@@ -316,6 +318,11 @@ export function initPiano(app) {
     dirty();
   });
   W.onResize(dirty);
+  app.on('live', key => {
+    if (!W.isOpen()) return;
+    if (app.liveKeys.has(key)) { const H = cv.clientHeight, y = gy(key); if (y < RH || y + st.rh > H - VH) st.sy = Math.max(0, (127 - key) * st.rh - (H - RH - VH) / 2); } // bring played notes into view
+    dirty(); app.kick?.();
+  });
   W.body.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
   W.body.addEventListener('drop', e => { const f = [...(e.dataTransfer?.files || [])].find(f => /\.midi?$/i.test(f.name)); if (!f || !st.ch) return; e.preventDefault(); e.stopPropagation(); app.importMidiFile(f, st.ch); });
   refreshChannels();
