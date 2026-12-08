@@ -626,6 +626,23 @@ class WFX extends FX {
   }
   apply(k) { const a = this.pmap[k] || k, par = this.w?.parameters.get(a); if (par) this.sp(par, this.p[k]); }
 }
+// Groove Warp: time + volume envelopes locked to the song position (see warp.js for the banks).
+class Warp extends FX {
+  constructor(c, env, p) {
+    super(c, env);
+    this.w = this.n(new AudioWorkletNode(c, 'bf-warp', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] }));
+    this.input.connect(this.w).connect(this.output); this.init(DEFS.warp.params, p); this.sendEnv(); this.opts(); this.onTempo();
+  }
+  sendEnv() { const p = this.p; this.w.port.postMessage({ type: 'env', T: p.tpts, V: p.vpts, tl: p.tlen || 4, vl: p.vlen || 4 }); }
+  opts() { const p = this.p; this.w.port.postMessage({ type: 'opts', xf: (p.xf ?? 6) / 1000, att: (p.att ?? 2) / 1000, rel: (p.rel ?? 8) / 1000 }); }
+  onTempo() { // anchor = (ctx time, song beat) so the envelopes follow the transport; null when stopped = pass-through
+    const a = this.env.offline ? { t: 0, b: 0, bpm: this.bpm, A: 0, L: 0 } : this.env.anchor?.();
+    this.w.port.postMessage({ type: 'sync', s: a || null });
+  }
+  onStop() { this.w.port.postMessage({ type: 'sync', s: null }); }
+  setAll(params) { Object.assign(this.p, params); if (this.ready) { this.sendEnv(); this.opts(); } } // envelopes are edited in place
+  apply(k) { if (!this.ready) return; if (k === 'tpts' || k === 'vpts' || k === 'tlen' || k === 'vlen') this.sendEnv(); else if (k === 'xf' || k === 'att' || k === 'rel') this.opts(); }
+}
 class Gate extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-gate', 'gate', {}); } }
 class Transient extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-trans', 'trans', {}); } }
 class AutoWah extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-wah', 'wah', {}); } }
@@ -646,6 +663,7 @@ Object.assign(DEFS, {
   subenh: { name: 'Sub Enhancer', cls: SubEnhancer, params: [P('freq', 'Frequency', 40, 200, 90, 'Hz', 'log'), P('boost', 'Boost', 0, 15, 4, 'dB'), P('harm', 'Harmonics', 0, 1, 0.4, '%'), P('out', 'Output', -18, 6, -2, 'dB')] },
   pump: { name: 'Sidechain Pump', cls: Pump, params: [SEL('rate', 'Rate', PUMP_RATES.map((r, i) => [r[0], i]), 1), P('depth', 'Depth', 0, 1, 0.8, '%'), P('release', 'Release', 0.1, 1, 0.6, '%'), P('curve', 'Curve', 0.3, 4, 1.6, '', 'log')] },
   stutter: { name: 'Stutter Gate', cls: Stutter, params: [SEL('pattern', 'Pattern', Object.keys(GATES).map((k, i) => [k, i]), 0), SEL('len', 'Length', [['1/2 bar', 0], ['1 bar', 1], ['2 bars', 2]], 1), P('depth', 'Depth', 0, 1, 1, '%'), P('smooth', 'Smooth', 0, 1, 0.2, '%')] },
+  warp: { name: 'Groove Warp (time & volume)', cls: Warp, params: [{ k: 'tpts', label: 'Time env', type: 'curve', def: [[0, 0], [1, 0]] }, { k: 'vpts', label: 'Volume env', type: 'curve', def: [[0, 1], [1, 1]] }, P('tlen', 'Time length', 1, 8, 4, 'beats'), P('vlen', 'Vol length', 1, 8, 4, 'beats'), P('xf', 'Smooth', 0.5, 30, 6, 'ms', 'log'), P('att', 'Attack', 0.2, 50, 2, 'ms', 'log'), P('rel', 'Release', 0.2, 200, 8, 'ms', 'log'), P('bank', 'Bank', 0, 3, 0), P('ts', 'Time slot', 0, 23, 0), P('vs', 'Vol slot', 0, 23, 0)] },
   gate: { name: 'Noise Gate', cls: Gate, params: [P('thr', 'Threshold', -80, 0, -40, 'dB'), P('range', 'Range', -80, 0, -60, 'dB'), P('att', 'Attack', 0.0005, 0.05, 0.002, 's', 'log'), P('hold', 'Hold', 0, 0.5, 0.03, 's'), P('rel', 'Release', 0.01, 1, 0.12, 's', 'log')] },
   trans: { name: 'Transient Shaper', cls: Transient, params: [P('attack', 'Attack', -1, 1, 0.4, '%'), P('sustain', 'Sustain', -1, 1, 0, '%'), P('out', 'Output', -18, 6, 0, 'dB')] },
   wah: { name: 'Auto-Wah', cls: AutoWah, params: [P('sens', 'Sensitivity', 0, 1, 0.6, '%'), P('base', 'Base freq', 100, 2000, 350, 'Hz', 'log'), P('range', 'Range', 0, 5, 3, 'oct'), P('q', 'Resonance', 0.5, 15, 5, '', 'log'), P('att', 'Attack', 0.001, 0.1, 0.005, 's', 'log'), P('rel', 'Release', 0.02, 1, 0.15, 's', 'log'), SEL('mode', 'Mode', [['Band-pass', 0], ['Low-pass', 1]], 0), P('mix', 'Mix', 0, 1, 1, '%')] }

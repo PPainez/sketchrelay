@@ -5,6 +5,7 @@ import { FX_DEFS, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve, EQ7_TYPES, EQ7
 import { WC_PRESETS, ZEN_TONES, ZEN_WAVES, zenParams, INST_NAMES, trimInfo } from '../instruments.js';
 import { WT_NAMES, WT_F, buildTable } from '../wt.js';
 import { SLICINGS } from '../slicer.js';
+import { WARP_BANKS } from '../warp.js';
 
 const LFO_SYNC = [...SYNC.map((s, i) => [s[0], i]), ['2 bars', 12], ['4 bars', 13]];
 const TIME = (k, l, max = 10) => [k, l, 0.0005, max, 's', 'log'];
@@ -176,13 +177,14 @@ export function initPlugins(app) {
     const def = FX_DEFS[f.type], wid = 'fx:' + stripIdx + ':' + slot;
     f.params ||= {}; for (const d of def.params) if (f.params[d.k] === undefined) f.params[d.k] = Array.isArray(d.def) ? d.def.map(x => [...x]) : d.def;
     getWin(wid)?.close();
-    const big = { eq: [620, 420], shaper: [400, 520], eq7: [780, 520] }[f.type] || [460, 300];
+    const big = { eq: [620, 420], shaper: [400, 520], eq7: [780, 520], warp: [960, 560] }[f.type] || [460, 300];
     const W = win(wid, def.name + ' — ' + (stripIdx === 0 ? 'Master' : 'Insert ' + stripIdx) + ' slot ' + (slot + 1), { temp: true, def: { x: 200 + slot * 20, y: 50 + slot * 16, w: big[0], h: big[1] }, minW: 320, minH: 200 });
     W.body.classList.add('plug');
     const p = f.params || (f.params = {}); const touch = () => { app.touch('param'); extra.redraw?.(); }, commit = () => app.commit('mixer');
     let extra = h('div');
     if (f.type === 'shaper') { W.body.append(shaperEditor(f, W)); W.open(); return; }
     if (f.type === 'eq7') { W.body.append(eq7Editor(f, W, stripIdx, slot)); W.open(); return; }
+    if (f.type === 'warp') { W.body.append(warpEditor(f, W)); W.open(); return; }
     if (f.type === 'eq') {
       const cv = h('canvas', { class: 'eq-cv' }); extra = cv;
       cv.redraw = () => setTimeout(() => {
@@ -417,6 +419,100 @@ export function initPlugins(app) {
   }
 
   /* ---------------- Waveshaper curve editor ---------------- */
+  /* ---------------- Groove Warp ---------------- */
+  function warpEditor(f, W) {
+    const p = f.params, commit = () => app.commit('mixer');
+    let mode = 'T', snapB = 0.25, dragI = -1, phX = null;
+    const pts = () => mode === 'T' ? p.tpts : p.vpts, len = () => (mode === 'T' ? p.tlen : p.vlen) || 4;
+    const yMax = () => mode === 'T' ? len() * 2 : 1;
+    const cv = h('canvas', { class: 'wp-cv' }), PAD = { l: 30, r: 8, t: 8, b: 18 };
+    const geo = () => { const r = cv.getBoundingClientRect(); return { r, w: r.width - PAD.l - PAD.r, hh: r.height - PAD.t - PAD.b }; };
+    const X = (x, w) => PAD.l + x * w, Y = (y, hh) => PAD.t + (mode === 'T' ? y / yMax() : 1 - y) * hh;
+    const fromXY = (px, py, w, hh, free) => {
+      let x = Math.max(0, Math.min(1, (px - PAD.l) / w)), y = (py - PAD.t) / hh; y = Math.max(0, Math.min(1, y)); y = mode === 'T' ? y * yMax() : 1 - y;
+      if (!free && snapB) { const sx = snapB / len(); x = Math.round(x / sx) * sx; if (mode === 'T') y = Math.round(y / snapB) * snapB; else y = Math.round(y * 16) / 16; }
+      return [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000];
+    };
+    function draw() {
+      const { c, w: W2, h: H2 } = fitCanvas(cv), w = W2 - PAD.l - PAD.r, hh = H2 - PAD.t - PAD.b, L = len(), col = mode === 'T' ? '#b6ff6a' : '#ffb347';
+      c.fillStyle = '#1d2a2c'; c.fillRect(0, 0, W2, H2); c.fillStyle = mode === 'T' ? '#243a3d' : '#3a3024'; c.fillRect(PAD.l, PAD.t, w, hh);
+      // grid: snap lines, beats, labels
+      const gs = snapB || 0.25; c.font = '10px system-ui';
+      for (let b = 0; b <= L + 1e-9; b += gs) { const x = X(b / L, w); c.fillStyle = Math.abs(b - Math.round(b)) < 1e-6 ? 'rgba(255,255,255,.14)' : 'rgba(255,255,255,.05)'; c.fillRect(Math.round(x), PAD.t, 1, hh); }
+      if (mode === 'T') for (let y = 1; y < yMax(); y++) { const yy = Y(y, hh); c.fillStyle = 'rgba(255,255,255,.08)'; c.fillRect(PAD.l, Math.round(yy), w, 1); c.fillStyle = '#7f9a9c'; c.fillText('-' + y, 4, yy + 3); }
+      else for (const y of [0.25, 0.5, 0.75]) { const yy = Y(y, hh); c.fillStyle = 'rgba(255,255,255,.08)'; c.fillRect(PAD.l, Math.round(yy), w, 1); c.fillStyle = '#9a8f7c'; c.fillText(Math.round(y * 100) + '%', 2, yy + 3); }
+      c.fillStyle = '#7f9a9c'; for (let b = 0; b < L; b++) c.fillText(String(b + 1), X(b / L, w) + 3, H2 - 5);
+      if (mode === 'T') { c.strokeStyle = 'rgba(255,255,255,.25)'; c.setLineDash([4, 4]); c.beginPath(); c.moveTo(X(0, w), Y(0, hh)); c.lineTo(X(1, w), Y(L, hh)); c.stroke(); c.setLineDash([]); }
+      const P = pts();
+      if (mode === 'V') { c.fillStyle = 'rgba(255,179,71,.18)'; c.beginPath(); c.moveTo(X(0, w), Y(0, hh)); for (const [x, y] of P) c.lineTo(X(x, w), Y(y, hh)); c.lineTo(X(1, w), Y(0, hh)); c.fill(); }
+      c.strokeStyle = col; c.lineWidth = 2; c.beginPath(); P.forEach(([x, y], i) => { const xx = X(x, w), yy = Y(y, hh); i ? c.lineTo(xx, yy) : c.moveTo(xx, yy); }); c.stroke();
+      if (P.length <= 120) for (const [x, y] of P) { c.beginPath(); c.arc(X(x, w), Y(y, hh), 3.5, 0, 7); c.fillStyle = col; c.fill(); c.strokeStyle = '#132022'; c.lineWidth = 1; c.stroke(); }
+      c.fillStyle = col; c.font = '600 11px system-ui'; c.fillText((mode === 'T' ? 'Time: ' : 'Volume: ') + slotName(), PAD.l + 6, PAD.t + 14);
+    }
+    const slotName = () => { const b = WARP_BANKS[p.bank | 0], s = mode === 'T' ? b.time[p.ts | 0] : b.vol[p.vs | 0]; return (s?.name || 'Custom') + (edited[mode] ? ' (edited)' : ''); };
+    const edited = { T: false, V: false };
+    const changed = () => { app.touch('param'); draw(); };
+    // pointer editing: drag points, click empty space to add, right-click to delete, Shift = no snap
+    const hit = (px, py) => { const { w, hh } = geo(); let best = -1, bd = 9; pts().forEach(([x, y], i) => { const d = Math.hypot(X(x, w) - px, Y(y, hh) - py); if (d < bd) { bd = d; best = i; } }); return best; };
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('pointerdown', e => {
+      const { r, w, hh } = geo(), px = e.clientX - r.left, py = e.clientY - r.top, P = pts(); let i = hit(px, py);
+      if (e.button === 2) { if (i > 0 && i < P.length - 1) { P.splice(i, 1); edited[mode] = true; changed(); commit(); } return; }
+      if (i < 0) { const [x, y] = fromXY(px, py, w, hh, e.shiftKey); i = P.findIndex(q => q[0] > x); if (i < 0) i = P.length - 1; P.splice(i, 0, [x, y]); edited[mode] = true; changed(); }
+      dragI = i; cv.setPointerCapture(e.pointerId);
+    });
+    cv.addEventListener('pointermove', e => {
+      const { r, w, hh } = geo(), px = e.clientX - r.left, py = e.clientY - r.top;
+      if (dragI < 0) { cv.style.cursor = hit(px, py) >= 0 ? 'move' : 'crosshair'; return; }
+      const P = pts(), [x, y] = fromXY(px, py, w, hh, e.shiftKey), lo = dragI === 0 ? 0 : P[dragI - 1][0], hi = dragI === P.length - 1 ? 1 : P[dragI + 1][0];
+      P[dragI] = [dragI === 0 ? 0 : dragI === P.length - 1 ? 1 : Math.max(lo, Math.min(hi, x)), y]; edited[mode] = true;
+      hint(mode === 'T' ? `Beat ${(P[dragI][0] * len() + 1).toFixed(2)} · ${y ? '-' + y.toFixed(3) + ' beats' : 'normal'}` : `Beat ${(P[dragI][0] * len() + 1).toFixed(2)} · ${Math.round(y * 100)}%`); changed();
+    });
+    cv.addEventListener('pointerup', () => { if (dragI >= 0) { dragI = -1; commit(); } });
+    // slot grids + banks
+    const tGrid = h('div', { class: 'wp-grid' }), vGrid = h('div', { class: 'wp-grid' }), banks = h('div', { class: 'wp-banks' });
+    function loadSlot(kind, i) {
+      const s = WARP_BANKS[p.bank | 0][kind === 'T' ? 'time' : 'vol'][i]; if (!s) return;
+      if (kind === 'T') { p.ts = i; p.tpts = s.pts.map(q => [...q]); p.tlen = s.len; } else { p.vs = i; p.vpts = s.pts.map(q => [...q]); p.vlen = s.len; }
+      edited[kind] = false; mode = kind; renderGrids(); syncMode(); changed(); commit();
+    }
+    function renderGrids() {
+      const b = WARP_BANKS[p.bank | 0];
+      banks.replaceChildren(...WARP_BANKS.map((bk, i) => { const el = h('button', { class: 'wp-bank' + (i === (p.bank | 0) ? ' on' : '') }, (i + 1) + ' ' + bk.name); el.onclick = () => { p.bank = i; renderGrids(); commit(); }; return el; }));
+      tGrid.replaceChildren(...b.time.map((s, i) => { const el = h('button', { class: 'wp-slot t' + (i === (p.ts | 0) ? ' on' : '') }, s.name); el.onclick = () => loadSlot('T', i); return el; }));
+      vGrid.replaceChildren(...b.vol.map((s, i) => { const el = h('button', { class: 'wp-slot v' + (i === (p.vs | 0) ? ' on' : '') }, s.name); el.onclick = () => loadSlot('V', i); return el; }));
+    }
+    renderGrids();
+    const mT = h('button', { class: 'wp-mode t' }, '⏱ Time'), mV = h('button', { class: 'wp-mode v' }, '◢ Volume');
+    const syncMode = () => { mT.classList.toggle('on', mode === 'T'); mV.classList.toggle('on', mode === 'V'); lenSel.value = String(len()); };
+    mT.onclick = () => { mode = 'T'; syncMode(); draw(); }; mV.onclick = () => { mode = 'V'; syncMode(); draw(); };
+    const snapSel = select([['Snap: off', 0], ['1/16 beat', 1 / 16], ['1/12', 1 / 12], ['1/8 beat', 0.125], ['1/6', 1 / 6], ['1/4 beat', 0.25], ['1/3', 1 / 3], ['1/2 beat', 0.5], ['1 beat', 1]], 0.25, v => { snapB = +v; draw(); }, 'sm');
+    const lenSel = select([['1 beat', 1], ['2 beats', 2], ['1 bar', 4], ['2 bars', 8]], len(), v => { if (mode === 'T') p.tlen = +v; else p.vlen = +v; changed(); commit(); }, 'sm');
+    const reset = h('button', { class: 'btn sm', onclick: () => { if (mode === 'T') p.tpts = [[0, 0], [1, 0]]; else p.vpts = [[0, 1], [1, 1]]; edited[mode] = true; changed(); commit(); } }, 'Clear');
+    syncMode();
+    const K = (k, label, min, max, unit, curve) => knob({ label, min, max, def: FX_DEFS.warp.params.find(d => d.k === k).def, value: p[k], unit, curve, size: 34, onInput: v => { p[k] = v; app.touch('param'); }, onCommit: commit });
+    const mix = knob({ label: 'Mix', min: 0, max: 1, def: 1, value: f.mix ?? 1, unit: '%', size: 34, onInput: v => { f.mix = v; app.touch('param'); }, onCommit: commit });
+    const onB = toggle(f.on === false ? 'Bypassed' : 'On', f.on !== false, v => { f.on = v; onB.textContent = v ? 'On' : 'Bypassed'; commit(); });
+    // playhead while the song plays
+    const ph = h('div', { class: 'phl wp-ph', hidden: true }), wrap = h('div', { class: 'wp-cvwrap' }, cv, ph);
+    let run = false; const tick = () => {
+      if (!cv.isConnected) { run = false; return; } const pos = app.engine.pos(); if (!pos) { ph.hidden = true; run = false; return; }
+      const { w } = geo(), beat = pos.tick / 96, x = Math.round(X((beat % len()) / len(), w)); if (x !== phX) { phX = x; ph.hidden = false; ph.style.transform = `translateX(${x}px)`; }
+      requestAnimationFrame(tick);
+    };
+    const offT = app.on('transport', () => { if (!cv.isConnected) { offT(); return; } if (!run && app.engine.playing) { run = true; requestAnimationFrame(tick); } });
+    if (app.engine.playing) { run = true; requestAnimationFrame(tick); }
+    requestAnimationFrame(draw); W.onResize(draw);
+    return h('div', { class: 'plug-body wp' },
+      h('div', { class: 'wp-left' },
+        h('div', { class: 'plug-bar' }, h('b', { class: 'brand wp-b' }, 'GROOVE WARP'), onB),
+        banks, h('div', { class: 'wp-lbl t' }, 'Time'), tGrid, h('div', { class: 'wp-lbl v' }, 'Volume'), vGrid,
+        h('div', { class: 'wp-knobs' }, K('xf', 'Smooth', 0.5, 30, 'ms', 'log'), K('att', 'Attack', 0.2, 50, 'ms', 'log'), K('rel', 'Release', 0.2, 200, 'ms', 'log'), mix)),
+      h('div', { class: 'wp-right' },
+        h('div', { class: 'plug-bar' }, mT, mV, snapSel, lenSel, reset),
+        wrap, h('div', { class: 'fx-tip' }, 'Click to add a point · drag to move (Shift = no snap) · right-click deletes. Time: flat = normal, steps down = repeat, dashed diagonal = freeze, steeper = reverse. Plays in sync with the song.')));
+  }
+
   function shaperEditor(f, W) {
     const p = f.params, commit = () => app.commit('mixer');
     if (!Array.isArray(p.pts) || p.pts.length < 2) p.pts = SHAPER_DEFAULT.map(x => [...x]);

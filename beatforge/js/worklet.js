@@ -360,3 +360,57 @@ class Wah extends AudioWorkletProcessor {
 registerProcessor('bf-gate', Gate);
 registerProcessor('bf-trans', Trans);
 registerProcessor('bf-wah', Wah);
+
+/* ======================= GROOVE WARP (time + volume envelopes) ======================= */
+// Time envelope y = how many beats behind "now" we play (0 = normal, flat steps = repeats,
+// slope 1 = frozen, 0.5 = half speed, 2 = reverse). Volume envelope y = 0..1 gain. Both loop every `len` beats.
+class Warp extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.N = Math.floor(SR * 12); this.bL = new Float32Array(this.N); this.bR = new Float32Array(this.N); this.w = 0;
+    this.T = [[0, 0], [1, 0]]; this.V = [[0, 1], [1, 1]]; this.tl = 4; this.vl = 4;
+    this.sync = null; this.xfN = Math.floor(SR * 0.006); this.att = 0.002; this.rel = 0.008;
+    this.d = 0; this.dOld = 0; this.xf = 0; this.g = 1; this.ti = 0; this.vi = 0;
+    this.port.onmessage = e => {
+      const m = e.data;
+      if (m.type === 'env') { if (m.T) this.T = m.T; if (m.V) this.V = m.V; if (m.tl) this.tl = m.tl; if (m.vl) this.vl = m.vl; this.ti = this.vi = 0; }
+      else if (m.type === 'sync') this.sync = m.s;
+      else if (m.type === 'opts') { this.xfN = Math.max(1, Math.floor(SR * m.xf)); this.att = m.att; this.rel = m.rel; }
+    };
+  }
+  ev(P, x, hint) { // piecewise-linear lookup, P sorted by x; vertical steps = repeated x
+    let i = hint < P.length - 1 && P[hint][0] <= x ? hint : 0;
+    while (i < P.length - 2 && P[i + 1][0] <= x) i++;
+    const a = P[i], b = P[i + 1] || a; const span = b[0] - a[0];
+    return [span > 1e-9 ? a[1] + (b[1] - a[1]) * Math.min(1, Math.max(0, (x - a[0]) / span)) : b[1], i];
+  }
+  rd(buf, pos) { pos = (pos % this.N + this.N) % this.N; const i = pos | 0, f = pos - i, j = i + 1 === this.N ? 0 : i + 1; return buf[i] + (buf[j] - buf[i]) * f; }
+  process(ins, outs) {
+    const inp = ins[0], out = outs[0], L = out[0], R = out[1] || out[0], n = L.length;
+    const iL = inp && inp[0], iR = inp && (inp[1] || inp[0]), s = this.sync, N = this.N;
+    const ga = 1 - Math.exp(-1 / (SR * Math.max(0.0002, this.att))), gr = 1 - Math.exp(-1 / (SR * Math.max(0.0002, this.rel)));
+    for (let i = 0; i < n; i++) {
+      this.bL[this.w] = iL ? iL[i] : 0; this.bR[this.w] = iR ? iR[i] : 0;
+      let dT = 0, vT = 1;
+      if (s) {
+        const spb = 60 / s.bpm; let beat = s.b + (currentTime + i / SR - s.t) / spb;
+        if (s.L > 0 && beat >= s.A) beat = s.A + ((beat - s.A) % s.L);
+        if (beat >= 0) {
+          const pt = (beat % this.tl) / this.tl, pv = (beat % this.vl) / this.vl;
+          const t = this.ev(this.T, pt, this.ti); this.ti = t[1]; dT = Math.min(N - 4, Math.max(0, t[0] * spb * SR));
+          const v = this.ev(this.V, pv, this.vi); this.vi = v[1]; vT = v[0];
+        }
+      }
+      if (Math.abs(dT - this.d) > 48) { this.dOld = this.xf > 0 ? this.dOld : this.d; this.xf = this.xfN; } // jump → crossfade heads
+      this.d = dT;
+      const p = this.w - this.d;
+      let l = this.rd(this.bL, p), r = this.rd(this.bR, p);
+      if (this.xf > 0) { const k = this.xf / this.xfN, q = this.w - this.dOld; l = l * (1 - k) + this.rd(this.bL, q) * k; r = r * (1 - k) + this.rd(this.bR, q) * k; this.xf--; }
+      this.g += (vT - this.g) * (vT > this.g ? ga : gr);
+      L[i] = l * this.g; R[i] = r * this.g;
+      if (++this.w >= N) this.w = 0;
+    }
+    return true;
+  }
+}
+registerProcessor('bf-warp', Warp);

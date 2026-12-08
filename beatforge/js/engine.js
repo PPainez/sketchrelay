@@ -207,6 +207,7 @@ export class Engine {
     this.graph = new Graph(this.ctx, this.app.p, this.app.samples);
     this.graph.gridFn = pt => { if (!this.playing) return this.ctx.currentTime; const now = this.ctx.currentTime + 0.03, abs = this.anchorTick + (now - this.anchorTime) / this.spt(); return this.timeOf(Math.ceil(abs / pt) * pt); };
     this.sleepTimer = setInterval(() => this.graph.sleepCheck(), 1000);
+    this.graph.env.anchor = () => { if (!this.playing) return null; const li = this.loopInfo(); return { t: this.anchorTime, b: this.anchorTick / PPQ, bpm: this.app.p.bpm, A: li.A / PPQ, L: li.L / PPQ }; };
     this.pvg = this.ctx.createGain(); this.pvg.gain.value = 0.8; this.pvg.connect(this.graph.preview);
   }
   spt(bpm) { return 60 / ((bpm ?? this.app.p.bpm) * PPQ); }
@@ -224,6 +225,7 @@ export class Engine {
   stop() {
     if (!this.playing) { this.app.emit('transport'); return; }
     this.ticker().postMessage('stop'); this.playing = false;
+    for (const st of this.graph.strips) for (const sl of st.slots) sl?.fx.onStop?.();
     for (const c of this.graph.chans.values()) c.inst.panic?.();
     this.graph.releaseAuto(this.app.p);
     this.app.emit('transport');

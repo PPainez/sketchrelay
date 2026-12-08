@@ -400,3 +400,25 @@ body.lite .phl { box-shadow: none; }
 .rnd-k { display: flex; gap: 14px; justify-content: space-between; margin: 10px 0 6px; }
 .dlg-b { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
 .dlg-ov.clear { background: transparent; align-items: flex-end; padding-bottom: 60px; }
+
+/* ---------- Groove Warp ---------- */
+.plug-body.wp { flex-direction: row; gap: 8px; height: 100%; min-height: 0; }
+.wp-left { width: 380px; flex: none; display: flex; flex-direction: column; gap: 5px; overflow-y: auto; min-height: 0; }
+.wp-right { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; min-height: 0; }
+.wp-b { color: #b6ff6a; letter-spacing: .12em; }
+.wp-banks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.wp-bank { background: #20282a; border: 1px solid #0e1415; color: #9fb3b5; font-size: 11px; padding: 5px 0; border-radius: 5px; cursor: pointer; }
+.wp-bank.on { background: #2f4144; color: #fff; border-color: #b6ff6a; }
+.wp-lbl { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; margin-top: 3px; }
+.wp-lbl.t { color: #b6ff6a; } .wp-lbl.v { color: #ffb347; }
+.wp-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; }
+.wp-slot { background: #1a2224; border: 1px solid #0e1415; color: #cfd8d9; font-size: 10.5px; padding: 4px 2px; border-radius: 3px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wp-slot:hover { background: #24302f; }
+.wp-slot.t.on { color: #b6ff6a; border-color: #b6ff6a; background: #22322a; }
+.wp-slot.v.on { color: #ffb347; border-color: #ffb347; background: #33291e; }
+.wp-knobs { display: flex; justify-content: space-around; padding-top: 6px; }
+.wp-mode { background: #20282a; border: 1px solid #0e1415; color: #9fb3b5; border-radius: 5px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+.wp-mode.t.on { color: #b6ff6a; border-color: #b6ff6a; } .wp-mode.v.on { color: #ffb347; border-color: #ffb347; }
+.wp-cvwrap { position: relative; flex: 1; min-height: 200px; }
+.wp-cv { width: 100%; height: 100%; display: block; border-radius: 6px; border: 1px solid #0a1012; touch-action: none; }
+.wp-ph { background: #b6ff6a; box-shadow: 0 0 8px rgba(182,255,106,.7); }
