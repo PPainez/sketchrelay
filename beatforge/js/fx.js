@@ -193,6 +193,18 @@ class Dist extends FX {
   apply(k) { const p = this.p; if (k === 'drive' || k === 'type') this.curve(); else if (k === 'tone') this.sp(this.tone.frequency, p.tone); else if (k === 'out') this.sp(this.post.gain, dbg(p.out)); }
 }
 
+// Soft Clipper: untouched below the threshold, then a smooth knee that bends up to a 0 dB ceiling.
+const CLIP_RANGE = 8; // input headroom the curve covers (+18 dB)
+export function softClip(a, T) { const s = Math.sign(a); a = Math.abs(a); if (a <= T) return s * a; const k = 1 - T; return s * (k < 1e-4 ? 1 : T + k * Math.tanh((a - T) / k)); }
+class SoftClip extends FX {
+  constructor(c, env, p) {
+    super(c, env); const n = x => this.n(x);
+    this.pre = n(c.createGain()); this.pre.gain.value = 1 / CLIP_RANGE; this.sh = n(c.createWaveShaper()); this.sh.oversample = '4x'; this.post = n(c.createGain());
+    this.input.connect(this.pre).connect(this.sh).connect(this.post).connect(this.output); this.init(DEFS.clip.params, p);
+  }
+  curve() { const T = Math.max(0.02, Math.min(1, this.p.thr)), N = 8193, cv = new Float32Array(N); for (let i = 0; i < N; i++) cv[i] = softClip((i / (N - 1) * 2 - 1) * CLIP_RANGE, T); this.sh.curve = cv; }
+  apply(k) { if (k === 'thr') this.curve(); else if (k === 'post') this.sp(this.post.gain, dbg(this.p.post)); }
+}
 class Chorus extends FX {
   constructor(c, env, p) {
     super(c, env); const n = x => this.n(x);
@@ -355,6 +367,7 @@ export const DEFS = {
   reverb: { name: 'Space Reverb', cls: Reverb, params: [P('decay', 'Decay', 0.2, 12, 2.2, 's', 'log'), P('size', 'Size', 0, 1, 0.5, '%'), P('damp', 'Damping', 0, 1, 0.45, '%'), P('width', 'Width', 0, 1, 1, '%'), P('pre', 'Pre-delay', 0, 200, 15, 'ms'), P('lc', 'Low cut', 20, 1000, 150, 'Hz', 'log'), P('hc', 'High cut', 1000, 20000, 9000, 'Hz', 'log'), P('wet', 'Wet', 0, 1, 0.3, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
   conv: { name: 'Convolver', cls: Conv, params: [{ k: 'ir', label: 'Impulse', type: 'ir', def: 'f:Impulses/Hall' }, TOG('rev', 'Reverse', 0), P('pre', 'Pre-delay', 0, 200, 0, 'ms'), P('lc', 'Low cut', 20, 1000, 80, 'Hz', 'log'), P('hc', 'High cut', 1000, 20000, 16000, 'Hz', 'log'), P('wet', 'Wet', 0, 1, 0.35, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
   dist: { name: 'Overdrive', cls: Dist, params: [P('drive', 'Drive', 0, 40, 12, 'dB'), SEL('type', 'Type', [['Soft', 0], ['Hard clip', 1], ['Fold', 2], ['Tube', 3], ['Asym', 4]], 0), P('tone', 'Tone', 500, 20000, 9000, 'Hz', 'log'), P('out', 'Output', -24, 6, -4, 'dB')] },
+  clip: { name: 'Soft Clipper', cls: SoftClip, params: [P('thr', 'Threshold', 0.05, 1, 0.8, '%'), P('post', 'Post gain', -24, 12, 0, 'dB')] },
   chorus: { name: 'Chorus', cls: Chorus, params: [P('rate', 'Rate', 0.05, 8, 0.8, 'Hz', 'log'), P('depth', 'Depth', 0, 10, 3, 'ms'), P('delay', 'Delay', 2, 30, 12, 'ms'), P('fb', 'Feedback', 0, 0.8, 0.1, '%'), P('wet', 'Wet', 0, 1, 0.5, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
   phaser: { name: 'Phaser', cls: Phaser, params: [P('rate', 'Rate', 0.05, 5, 0.4, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.7, '%'), P('center', 'Center', 200, 4000, 800, 'Hz', 'log'), P('q', 'Resonance', 0.3, 6, 0.8, '', 'log'), P('wet', 'Wet', 0, 1, 0.5, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
   filter: { name: 'Auto Filter', cls: AutoFilter, params: [SEL('type', 'Type', [['Low-pass', 0], ['High-pass', 1], ['Band-pass', 2]], 0), P('cut', 'Cutoff', 40, 18000, 1200, 'Hz', 'log'), P('res', 'Resonance', 0.5, 20, 4, '', 'log'), SEL('sync', 'LFO sync', SYNC_OPTS, 8), P('rate', 'LFO rate', 0.05, 20, 1, 'Hz', 'log'), P('depth', 'LFO depth', 0, 4, 1.5, 'oct'), SEL('shape', 'Shape', [['Sine', 0], ['Triangle', 1], ['Square', 2], ['Saw', 3]], 0)] },

@@ -1,7 +1,7 @@
 // plugins.js — instrument editors (Sampler, Audio clip, Wavecraft, Zenith) and effect editors.
 import { h, knob, numbox, select, toggle, fitCanvas, drawWave, dragData, hasFiles, noteName, askText, toast, hint } from '../util.js';
 import { win, getWin } from './windows.js';
-import { FX_DEFS, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve, EQ7_TYPES, EQ7_COLORS } from '../fx.js';
+import { FX_DEFS, softClip, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve, EQ7_TYPES, EQ7_COLORS } from '../fx.js';
 import { WC_PRESETS, ZEN_TONES, ZEN_WAVES, zenParams, INST_NAMES, trimInfo } from '../instruments.js';
 import { WT_NAMES, WT_F, buildTable } from '../wt.js';
 import { SLICINGS } from '../slicer.js';
@@ -178,7 +178,7 @@ export function initPlugins(app) {
     const def = FX_DEFS[f.type], wid = 'fx:' + stripIdx + ':' + slot;
     f.params ||= {}; for (const d of def.params) if (f.params[d.k] === undefined) f.params[d.k] = Array.isArray(d.def) ? d.def.map(x => [...x]) : d.def;
     getWin(wid)?.close();
-    const big = { eq: [620, 420], shaper: [400, 520], eq7: [780, 520], warp: [960, 560] }[f.type] || [460, 300];
+    const big = { eq: [620, 420], shaper: [400, 520], eq7: [780, 520], warp: [960, 560], clip: [440, 400] }[f.type] || [460, 300];
     const W = win(wid, def.name + ' — ' + (stripIdx === 0 ? 'Master' : 'Insert ' + stripIdx) + ' slot ' + (slot + 1), { temp: true, def: { x: 200 + slot * 20, y: 50 + slot * 16, w: big[0], h: big[1] }, minW: 320, minH: 200 });
     W.body.classList.add('plug');
     const p = f.params || (f.params = {}); const touch = () => { app.touch('param'); extra.redraw?.(); }, commit = () => app.commit('mixer');
@@ -186,6 +186,20 @@ export function initPlugins(app) {
     if (f.type === 'shaper') { W.body.append(shaperEditor(f, W)); W.open(); return; }
     if (f.type === 'eq7') { W.body.append(eq7Editor(f, W, stripIdx, slot)); W.open(); return; }
     if (f.type === 'warp') { W.body.append(warpEditor(f, W)); W.open(); return; }
+    if (f.type === 'clip') { // transfer curve: input level → output level, with the threshold marked
+      const cv = h('canvas', { class: 'eq-cv clip-cv' }); extra = cv;
+      cv.redraw = () => requestAnimationFrame(() => {
+        const { c, w, h: H } = fitCanvas(cv), T = Math.max(0.02, p.thr ?? 0.8), g = Math.pow(10, (p.post ?? 0) / 20), IN = 1.6, pad = 8, X = v => pad + v / IN * (w - 2 * pad), Y = v => H - pad - v / 1.1 * (H - 2 * pad);
+        c.fillStyle = '#101418'; c.fillRect(0, 0, w, H); c.strokeStyle = '#2a3138'; c.lineWidth = 1;
+        for (const v of [0.5, 1, 1.5]) { c.beginPath(); c.moveTo(X(v), 0); c.lineTo(X(v), H); c.stroke(); }
+        c.beginPath(); c.moveTo(0, Y(1)); c.lineTo(w, Y(1)); c.stroke();
+        c.setLineDash([4, 4]); c.strokeStyle = '#4a5560'; c.beginPath(); c.moveTo(X(0), Y(0)); c.lineTo(X(1.1), Y(1.1)); c.stroke();
+        c.strokeStyle = '#ff9a3c'; c.beginPath(); c.moveTo(X(T), 0); c.lineTo(X(T), H); c.stroke(); c.setLineDash([]);
+        c.strokeStyle = '#7dffa1'; c.lineWidth = 2; c.beginPath(); for (let i = 0; i <= 200; i++) { const a = i / 200 * IN, y = Y(Math.min(1.1, softClip(a, T) * g)); i ? c.lineTo(X(a), y) : c.moveTo(X(a), y); } c.stroke();
+        c.fillStyle = '#9aa4b1'; c.font = '10px system-ui'; c.fillText('0 dB', 4, Y(1) - 3); c.fillStyle = '#ff9a3c'; c.fillText('threshold ' + (20 * Math.log10(T)).toFixed(1) + ' dB', X(T) + 4, 12);
+      });
+      requestAnimationFrame(cv.redraw); W.onResize(cv.redraw);
+    }
     if (f.type === 'eq') {
       const cv = h('canvas', { class: 'eq-cv' }); extra = cv;
       cv.redraw = () => setTimeout(() => {
