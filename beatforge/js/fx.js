@@ -302,6 +302,42 @@ class Tape extends FX {
   }
 }
 
+
+/* ---- EQ-7: seven-band parametric EQ with live spectrum ---- */
+export const EQ7_TYPES = [['Low cut', 0], ['Low shelf', 1], ['Peak', 2], ['Band pass', 3], ['Notch', 4], ['High shelf', 5], ['High cut', 6]];
+const EQ7_BQ = ['highpass', 'lowshelf', 'peaking', 'bandpass', 'notch', 'highshelf', 'lowpass'];
+export const EQ7_COLORS = ['#c58cff', '#ff7ad1', '#ff9a5c', '#f2d23a', '#7dffa1', '#4fd6ff', '#7c9bff'];
+const EQ7_DEF = [[0, 30, 0, 0.7, 0], [1, 90, 0, 0.7, 1], [2, 250, 0, 1, 1], [2, 800, 0, 1, 1], [2, 2500, 0, 1, 1], [5, 7000, 0, 0.7, 1], [6, 18000, 0, 0.7, 0]];
+class EQ7 extends FX {
+  constructor(c, env, p) {
+    super(c, env);
+    this.bands = EQ7_DEF.map(() => ({ a: this.n(c.createBiquadFilter()), b: this.n(c.createBiquadFilter()) }));
+    let prev = this.input; for (const B of this.bands) { prev.connect(B.a); B.a.connect(B.b); prev = B.b; }
+    this.post = this.n(c.createGain()); prev.connect(this.post).connect(this.output);
+    if (!this.env.offline) { this.an = this.n(c.createAnalyser()); this.an.fftSize = 4096; this.an.smoothingTimeConstant = 0.82; this.output.connect(this.an); }
+    this.init(DEFS.eq7.params, p);
+  }
+  setBand(i) {
+    const p = this.p, B = this.bands[i], n = i + 1, on = !!p['on' + n], t = p['t' + n] | 0, f = p['f' + n], g = p['g' + n], q = p['q' + n], steep = (p['s' + n] | 0) === 1;
+    const set = (bq, type, gain, qq) => { bq.type = type; this.sp(bq.frequency, f); this.sp(bq.gain, gain); this.sp(bq.Q, qq); };
+    if (!on) { set(B.a, 'peaking', 0, 1); set(B.b, 'peaking', 0, 1); return; }
+    const type = EQ7_BQ[t] || 'peaking', cut = t === 0 || t === 6;
+    // Q for cut/shelf filters stays near Butterworth; for bells it's the band width.
+    set(B.a, type, g, cut ? q : q);
+    if (cut && steep) set(B.b, type, 0, q); else set(B.b, 'peaking', 0, 1);
+  }
+  apply(k) {
+    if (k === 'out') { this.sp(this.post.gain, dbg(this.p.out)); return; }
+    const m = /^(?:t|f|g|q|on|s)(\d)$/.exec(k); if (m && this.bands) this.setBand(+m[1] - 1);
+  }
+  response(freqs, only) {
+    const N = freqs.length, mag = new Float32Array(N).fill(1), tmp = new Float32Array(N), ph = new Float32Array(N);
+    this.bands.forEach((B, i) => { if (only != null && only !== i) return; for (const bq of [B.a, B.b]) { bq.getFrequencyResponse(freqs, tmp, ph); for (let j = 0; j < N; j++) mag[j] *= tmp[j]; } });
+    if (only == null) { const o = dbg(this.p.out); for (let j = 0; j < N; j++) mag[j] *= o; }
+    return mag;
+  }
+}
+
 const P = (k, label, min, max, def, unit = '', curve = 'lin', extra = {}) => ({ k, label, min, max, def, unit, curve, ...extra });
 const SEL = (k, label, options, def) => ({ k, label, type: 'select', options, def });
 const TOG = (k, label, def) => ({ k, label, type: 'toggle', def });
@@ -361,10 +397,11 @@ export function shaperTable(pts, uni, n = 4096) {
   return cv;
 }
 const sampled = (fn, n = 24, uni = false) => Array.from({ length: n + 1 }, (_, k) => { const u = k / n, x = uni ? u : u * 2 - 1, y = fn(x); return [u, Math.max(0, Math.min(1, uni ? y : (y + 1) / 2)), 0]; });
-export const SHAPER_DEFAULT = [[0, 0.02, 0.55], [0.5, 0.5, -0.55], [1, 0.98, 0]];
+// Default: a straight diagonal (output = input), so the shaper is transparent until you bend the curve.
+export const SHAPER_DEFAULT = [[0, 0, 0], [1, 1, 0]];
 export const SHAPER_CURVES = {
-  'S-curve (soft)': () => SHAPER_DEFAULT.map(p => [...p]),
   'Linear (clean)': () => [[0, 0, 0], [1, 1, 0]],
+  'S-curve (soft)': () => [[0, 0.02, 0.55], [0.5, 0.5, -0.55], [1, 0.98, 0]],
   'Hard clip': () => [[0, 0.05, 0], [0.3, 0.05, 0], [0.7, 0.95, 0], [1, 0.95, 0]],
   'Tube (asymmetric)': () => sampled(x => x >= 0 ? 1 - Math.exp(-3 * x) : -(1 - Math.exp(1.6 * x)) * 0.75),
   'Sine fold': () => sampled(x => Math.sin(x * Math.PI * 1.5), 32),
@@ -595,6 +632,7 @@ class AutoWah extends WFX { constructor(c, env, p) { super(c, env, p, 'bf-wah', 
 
 Object.assign(DEFS, {
   shaper: { name: 'Waveshaper', cls: Waveshaper, params: [{ k: 'pts', label: 'Curve', type: 'curve', def: SHAPER_DEFAULT }, P('pre', 'Pre', -24, 24, 0, 'dB'), P('mix', 'Mix', 0, 1, 1, '%'), P('post', 'Post', -24, 12, 0, 'dB'), SEL('os', 'Oversample', [['Off', 0], ['2x', 1], ['4x', 2]], 2), TOG('uni', 'Unipolar', 0), TOG('center', 'Center', 1)] },
+  eq7: { name: 'EQ-7 (parametric)', cls: EQ7, params: [SEL('t1', 'Type 1', EQ7_TYPES, 0), TOG('on1', 'Band 1', 0), P('f1', 'Freq 1', 20, 20000, 30, 'Hz', 'log'), P('g1', 'Gain 1', -18, 18, 0, 'dB'), P('q1', 'Width 1', 0.1, 18, 0.7, '', 'log'), SEL('s1', 'Slope 1', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), SEL('t2', 'Type 2', EQ7_TYPES, 1), TOG('on2', 'Band 2', 1), P('f2', 'Freq 2', 20, 20000, 90, 'Hz', 'log'), P('g2', 'Gain 2', -18, 18, 0, 'dB'), P('q2', 'Width 2', 0.1, 18, 0.7, '', 'log'), SEL('s2', 'Slope 2', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), SEL('t3', 'Type 3', EQ7_TYPES, 2), TOG('on3', 'Band 3', 1), P('f3', 'Freq 3', 20, 20000, 250, 'Hz', 'log'), P('g3', 'Gain 3', -18, 18, 0, 'dB'), P('q3', 'Width 3', 0.1, 18, 1, '', 'log'), SEL('s3', 'Slope 3', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), SEL('t4', 'Type 4', EQ7_TYPES, 2), TOG('on4', 'Band 4', 1), P('f4', 'Freq 4', 20, 20000, 800, 'Hz', 'log'), P('g4', 'Gain 4', -18, 18, 0, 'dB'), P('q4', 'Width 4', 0.1, 18, 1, '', 'log'), SEL('s4', 'Slope 4', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), SEL('t5', 'Type 5', EQ7_TYPES, 2), TOG('on5', 'Band 5', 1), P('f5', 'Freq 5', 20, 20000, 2500, 'Hz', 'log'), P('g5', 'Gain 5', -18, 18, 0, 'dB'), P('q5', 'Width 5', 0.1, 18, 1, '', 'log'), SEL('s5', 'Slope 5', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), SEL('t6', 'Type 6', EQ7_TYPES, 5), TOG('on6', 'Band 6', 1), P('f6', 'Freq 6', 20, 20000, 7000, 'Hz', 'log'), P('g6', 'Gain 6', -18, 18, 0, 'dB'), P('q6', 'Width 6', 0.1, 18, 0.7, '', 'log'), SEL('s6', 'Slope 6', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), SEL('t7', 'Type 7', EQ7_TYPES, 6), TOG('on7', 'Band 7', 0), P('f7', 'Freq 7', 20, 20000, 18000, 'Hz', 'log'), P('g7', 'Gain 7', -18, 18, 0, 'dB'), P('q7', 'Width 7', 0.1, 18, 0.7, '', 'log'), SEL('s7', 'Slope 7', [['12 dB/oct', 0], ['24 dB/oct', 1]], 1), P('out', 'Output', -18, 12, 0, 'dB')] },
   flanger: { name: 'Flanger', cls: Flanger, params: [SEL('sync', 'Sync', SYNC_OPTS, 0), P('rate', 'Rate', 0.02, 5, 0.25, 'Hz', 'log'), P('depth', 'Depth', 0, 5, 2, 'ms'), P('delay', 'Delay', 3, 10, 3.5, 'ms'), P('fb', 'Feedback', -0.9, 0.9, 0.5, '%'), P('wet', 'Wet', 0, 1, 0.5, '%'), P('dry', 'Dry', 0, 1, 1, '%')] },
   tremolo: { name: 'Tremolo', cls: Tremolo, params: [SEL('sync', 'Sync', SYNC_OPTS, 5), P('rate', 'Rate', 0.1, 20, 5, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.7, '%'), SEL('shape', 'Shape', LFO_SHAPES, 0)] },
   autopan: { name: 'Auto Pan', cls: AutoPan, params: [SEL('sync', 'Sync', SYNC_OPTS, 8), P('rate', 'Rate', 0.05, 10, 0.5, 'Hz', 'log'), P('depth', 'Depth', 0, 1, 0.8, '%'), SEL('shape', 'Shape', LFO_SHAPES, 0)] },

@@ -36,6 +36,15 @@ class Strip {
   constructor(g, i) {
     const c = g.ctx; this.g = g; this.i = i;
     this.input = c.createGain(); this.pan = c.createStereoPanner(); this.fader = c.createGain(); this.mute = c.createGain();
+    // stereo separation: mid/side matrix (0 = mono, 1 = unchanged, 2 = extra wide)
+    this.wIn = c.createGain(); Object.assign(this.wIn, { channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+    this.wSp = c.createChannelSplitter(2); this.wMg = c.createChannelMerger(2);
+    this.wg = { LL: c.createGain(), LR: c.createGain(), RL: c.createGain(), RR: c.createGain() };
+    this.wIn.connect(this.wSp);
+    this.wSp.connect(this.wg.LL, 0); this.wg.LL.connect(this.wMg, 0, 0); this.wSp.connect(this.wg.LR, 0); this.wg.LR.connect(this.wMg, 0, 1);
+    this.wSp.connect(this.wg.RR, 1); this.wg.RR.connect(this.wMg, 0, 1); this.wSp.connect(this.wg.RL, 1); this.wg.RL.connect(this.wMg, 0, 0);
+    this.wg.LR.gain.value = this.wg.RL.gain.value = 0;
+    this.wMg.connect(this.pan);
     this.pan.connect(this.fader).connect(this.mute);
     this.slots = Array(8).fill(null); this.dest = null; this.last = {};
     if (!g.offline) {
@@ -47,7 +56,7 @@ class Strip {
   wire() {
     this.input.disconnect(); for (const s of this.slots) if (s) s.output.disconnect();
     let prev = this.input; for (const s of this.slots) { if (!s) continue; prev.connect(s.input); prev = s.output; }
-    prev.connect(this.pan);
+    prev.connect(this.wIn);
   }
   setFX(arr) {
     let changed = false;
@@ -62,6 +71,8 @@ class Strip {
     const m = (s.mute || (soloActive && this.i > 0 && !s.solo && !this.g.soloFeeds.has(this.i))) ? 0 : 1;
     if (this.last.vol !== s.vol) { sp(this.g, this.fader.gain, s.vol); this.last.vol = s.vol; }
     if (this.last.pan !== s.pan) { sp(this.g, this.pan.pan, s.pan); this.last.pan = s.pan; }
+    const w = 1 + (s.sep || 0);
+    if (this.last.w !== w) { const a = (1 + w) / 2, b = (1 - w) / 2; sp(this.g, this.wg.LL.gain, a); sp(this.g, this.wg.RR.gain, a); sp(this.g, this.wg.LR.gain, b); sp(this.g, this.wg.RL.gain, b); this.last.w = w; }
     if (this.last.m !== m) { sp(this.g, this.mute.gain, m); this.last.m = m; }
   }
   route(target) { if (this.dest === target) return; this.mute.disconnect(); if (this.split) this.mute.connect(this.split); this.mute.connect(target); this.dest = target; }

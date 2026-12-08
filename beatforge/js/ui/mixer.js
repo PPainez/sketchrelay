@@ -1,5 +1,5 @@
 // mixer.js — Master + insert strips (fader, pan, mute/solo, routing, meters) and the 8-slot FX rack.
-import { h, knob, fader, select, popup, dragData, askText, hintable } from '../util.js';
+import { h, knob, fader, select, popup, dragData, askText, hintable, hslider } from '../util.js';
 import { win } from './windows.js';
 import { FX_DEFS, fxDefaults } from '../fx.js';
 
@@ -22,6 +22,8 @@ export function initMixer(app) {
     const cv = h('canvas', { class: 'mx-meter', width: 14, height: 150 }); meters[i] = cv; holds[i] ||= [0, 0];
     const fd = fader({ label: s.name + ' volume', min: 0, max: 1.58, def: 1, value: s.vol, unit: 'gain', curve: 'pow2', height: 150, menu: e => app.autoMenu({ t: 'mix', i, k: 'vol' }, e), onInput: v => { s.vol = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
     const pan = knob({ hl: s.name + ' pan', min: -1, max: 1, def: 0, value: s.pan, unit: 'pan', size: 24, menu: e => app.autoMenu({ t: 'mix', i, k: 'pan' }, e), onInput: v => { s.pan = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
+    const sepFmt = v => v <= -0.995 ? 'Mono' : Math.abs(v) < 0.01 ? 'Normal stereo' : v < 0 ? Math.round(-v * 100) + '% toward mono' : Math.round(v * 100) + '% wider';
+    const sep = hslider({ label: 'Stereo separation', min: -1, max: 1, def: 0, value: s.sep || 0, width: 54, fmt: sepFmt, onInput: v => { s.sep = v; app.touch('param'); }, onCommit: () => app.commit('mixer') });
     const mute = h('button', { class: 'mx-btn' + (s.mute ? ' on' : ''), title: 'Mute' }, 'M'); mute.onclick = e => { e.stopPropagation(); s.mute = !s.mute; app.commit('mixer'); };
     const solo = h('button', { class: 'mx-btn solo' + (s.solo ? ' on' : ''), title: 'Solo' }, 'S'); solo.onclick = e => { e.stopPropagation(); s.solo = !s.solo; app.commit('mixer'); };
     const route = i === 0 ? h('div', { class: 'mx-route' }, 'OUT') : select([['→ M', 0], ...app.p.mixer.map((m, j) => [`→ ${j}`, j]).filter(([, j]) => j > 0 && j !== i)], s.route | 0, v => { s.route = +v; app.commit('mixer'); }, 'mx-route');
@@ -29,7 +31,7 @@ export function initMixer(app) {
     const el = h('div', { class: 'mx-strip' + (i === 0 ? ' master' : '') + (i === selIdx ? ' sel' : '') + (s.mute ? ' muted' : '') },
       h('div', { class: 'mx-num' }, i === 0 ? 'M' : String(i)), name,
       h('div', { class: 'mx-fxdots' }, Array.from({ length: 8 }, (_, k) => h('i', { class: s.fx[k] ? (s.fx[k].on === false ? 'off' : 'on') : '' }))),
-      pan, h('div', { class: 'mx-fd' }, fd, cv), h('div', { class: 'mx-ms' }, mute, solo), route);
+      h('div', { class: 'mx-sep' }, h('span', null, 'M'), sep, h('span', null, 'S')), pan, h('div', { class: 'mx-fd' }, fd, cv), h('div', { class: 'mx-ms' }, mute, solo), route);
     hintable(el, () => (i === 0 ? 'Master' : 'Insert ' + i) + ' — ' + s.name + (fxCount ? ` · ${fxCount} effect${fxCount > 1 ? 's' : ''}` : '') + (used.length ? ' · ' + used.join(', ') : ''));
     el.addEventListener('pointerdown', () => { if (selIdx !== i) { selIdx = i; strips.querySelectorAll('.mx-strip').forEach((x, j) => x.classList.toggle('sel', j === i)); renderFx(); } });
     el.addEventListener('dragover', e => { const d = dragData(e); if (d?.kind === 'fx') { e.preventDefault(); el.classList.add('drop'); } });

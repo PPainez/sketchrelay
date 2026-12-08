@@ -122,6 +122,23 @@ export function fader(o) {
   el.set = nv => { v = nv; draw(); }; draw(); return el;
 }
 
+/* ---------- horizontal slider ---------- */
+export function hslider(o) {
+  let v = o.value ?? o.def ?? 0; const def = o.def ?? 0, W = o.width || 56;
+  const fill = h('div', { class: 'hs-fill' }), thumb = h('div', { class: 'hs-thumb' });
+  const el = h('div', { class: 'hslider', style: { width: W + 'px' } }, h('div', { class: 'hs-track' }, fill), thumb);
+  const n = x => (x - o.min) / (o.max - o.min), ctr = n(o.center ?? def);
+  const draw = () => { const a = n(v); thumb.style.left = (a * (W - 10)) + 'px'; const lo = Math.min(a, ctr), hi = Math.max(a, ctr); fill.style.left = lo * 100 + '%'; fill.style.width = (hi - lo) * 100 + '%'; };
+  const txt = () => (o.label || '') + ': ' + (o.fmt ? o.fmt(v) : v.toFixed(2));
+  const setFrom = x => { const r = el.getBoundingClientRect(); let nv = o.min + clamp((x - r.left - 5) / (r.width - 10), 0, 1) * (o.max - o.min); if (Math.abs(nv - def) < (o.max - o.min) * 0.03) nv = def; if (nv !== v) { v = nv; draw(); hint(txt()); o.onInput?.(v); } };
+  let drag = false;
+  el.addEventListener('pointerdown', e => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); el.setPointerCapture(e.pointerId); drag = true; setFrom(e.clientX); });
+  el.addEventListener('pointermove', e => drag && setFrom(e.clientX));
+  el.addEventListener('pointerup', () => { if (drag) { drag = false; o.onCommit?.(v); } });
+  el.addEventListener('dblclick', () => { v = def; draw(); o.onInput?.(v); o.onCommit?.(v); });
+  hintable(el, txt); el.set = x => { v = x; draw(); }; draw(); return el;
+}
+
 /* ---------- draggable number box ---------- */
 export function numbox(o) {
   let v = o.value; const step = o.step || 1;

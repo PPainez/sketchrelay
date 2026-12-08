@@ -12,6 +12,7 @@ export function autoTarget(p, t) {
   if (t.t === 'mix') {
     const m = p.mixer[t.i]; if (!m) return null; const nm = (t.i === 0 ? 'Master' : 'Insert ' + t.i) + ' (' + m.name + ')';
     if (t.k === 'pan') return { name: nm + ' · pan', toV: n => n * 2 - 1, toN: v => (v + 1) / 2, cur: m.pan, fmt: v => v.toFixed(2), node: g => g.strips[t.i]?.pan.pan };
+    if (t.k === 'sep') return null; // separation is a matrix of gains; not automatable yet
     return { name: nm + ' · volume', toV: n => 1.58 * n * n, toN: v => Math.sqrt(v / 1.58), cur: m.vol, fmt: v => (20 * Math.log10(v + 1e-6)).toFixed(1) + ' dB', node: g => g.strips[t.i]?.fader.gain };
   }
   if (t.t === 'master') return { name: 'Master volume', toV: n => n * 1.2, toN: v => v / 1.2, cur: p.master, fmt: v => Math.round(v * 100) + '%', node: g => g.masterOut.gain };

@@ -297,3 +297,26 @@ body.nobrowser #browser { display: none; }
 .win[data-id="piano"] .wtools { order: 3; flex: 1 1 100%; justify-content: flex-start; flex-wrap: wrap; row-gap: 3px; overflow: visible; }
 .win[data-id="piano"] .wx { order: 2; }
 .pr-chord { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+
+/* horizontal slider + mixer separation */
+.hslider { position: relative; height: 14px; cursor: ew-resize; touch-action: none; flex: none; }
+.hs-track { position: absolute; left: 5px; right: 5px; top: 5px; height: 4px; background: #0f1215; border-radius: 2px; }
+.hs-fill { position: absolute; top: 0; bottom: 0; background: var(--acc2); border-radius: 2px; }
+.hs-thumb { position: absolute; top: 1px; width: 10px; height: 12px; border-radius: 3px; background: linear-gradient(#e3e8ee, #9aa4af); border: 1px solid #111; }
+.mx-sep { display: flex; align-items: center; gap: 1px; font-size: 8px; color: var(--dim); font-weight: 800; }
+
+/* EQ-7 */
+.plug-body.eq7 { gap: 6px; }
+.eq7-cv { width: 100%; flex: 1; min-height: 220px; border-radius: 6px; border: 1px solid #0a0810; display: block; touch-action: none; }
+.brand.eq7-b { color: #c58cff; letter-spacing: 3px; }
+.eq7-bands { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; flex: none; }
+.eq7-band { background: #1c1926; border: 1px solid #0f0c16; border-top: 3px solid var(--c); border-radius: 6px; padding: 4px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.eq7-band.sel { background: #262133; }
+.eq7-band.off { opacity: .55; }
+.eq7-bh { display: flex; gap: 3px; align-items: center; min-width: 0; }
+.eq7-bh .sel { flex: 1; min-width: 0; max-width: none; font-size: 10px; }
+.eq7-on { width: 20px; height: 20px; flex: none; border-radius: 50%; border: 1px solid #000; background: #2e2a38; color: #888; font-weight: 800; font-size: 10px; padding: 0; }
+.eq7-on.on { background: var(--c); color: #120f1d; }
+.eq7-k { display: flex; justify-content: space-between; gap: 2px; }
+.eq7-k .knob .kl { max-width: 34px; }
+.eq7-ks { width: 28px; }

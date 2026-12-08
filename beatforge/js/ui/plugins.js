@@ -1,7 +1,7 @@
 // plugins.js — instrument editors (Sampler, Audio clip, Wavecraft, Zenith) and effect editors.
 import { h, knob, numbox, select, toggle, fitCanvas, drawWave, dragData, hasFiles, noteName, askText, toast, hint } from '../util.js';
 import { win, getWin } from './windows.js';
-import { FX_DEFS, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve } from '../fx.js';
+import { FX_DEFS, SYNC, SHAPER_CURVES, SHAPER_DEFAULT, evalCurve, EQ7_TYPES, EQ7_COLORS } from '../fx.js';
 import { WC_PRESETS, ZEN_TONES, ZEN_WAVES, zenParams, INST_NAMES } from '../instruments.js';
 import { WT_NAMES, WT_F, buildTable } from '../wt.js';
 import { SLICINGS } from '../slicer.js';
@@ -173,13 +173,15 @@ export function initPlugins(app) {
   function openFx(stripIdx, slot) {
     const st = app.p.mixer[stripIdx], f = st?.fx[slot]; if (!f) return;
     const def = FX_DEFS[f.type], wid = 'fx:' + stripIdx + ':' + slot;
+    f.params ||= {}; for (const d of def.params) if (f.params[d.k] === undefined) f.params[d.k] = Array.isArray(d.def) ? d.def.map(x => [...x]) : d.def;
     getWin(wid)?.close();
-    const big = { eq: [620, 420], shaper: [400, 520] }[f.type] || [460, 300];
+    const big = { eq: [620, 420], shaper: [400, 520], eq7: [780, 520] }[f.type] || [460, 300];
     const W = win(wid, def.name + ' — ' + (stripIdx === 0 ? 'Master' : 'Insert ' + stripIdx) + ' slot ' + (slot + 1), { temp: true, def: { x: 200 + slot * 20, y: 50 + slot * 16, w: big[0], h: big[1] }, minW: 320, minH: 200 });
     W.body.classList.add('plug');
     const p = f.params || (f.params = {}); const touch = () => { app.touch('param'); extra.redraw?.(); }, commit = () => app.commit('mixer');
     let extra = h('div');
     if (f.type === 'shaper') { W.body.append(shaperEditor(f, W)); W.open(); return; }
+    if (f.type === 'eq7') { W.body.append(eq7Editor(f, W, stripIdx, slot)); W.open(); return; }
     if (f.type === 'eq') {
       const cv = h('canvas', { class: 'eq-cv' }); extra = cv;
       cv.redraw = () => setTimeout(() => {
@@ -290,6 +292,121 @@ export function initPlugins(app) {
           h('button', { class: 'btn sm', onclick: () => app.slicerExport(ch, 'slices') }, 'Save slices'),
           h('button', { class: 'btn sm', title: 'Turn each slice into its own sampler channel (a drum kit from your loop)', onclick: () => app.slicesToChannels(ch.id) }, 'Slices → channels'))),
       h('div', { class: 'fx-tip' }, 'Orange handles = loop start/end (dragging them retunes the BPM) · green lines = slices: drag to move, double-click to add, right-click to remove · click a slice to hear it. “Slices” keeps the pitch at any tempo; “Resample” speeds the whole loop up or down like a record.'));
+  }
+
+
+  /* ---------------- EQ-7 editor ---------------- */
+  function eq7Editor(f, W, stripIdx, slot) {
+    const p = f.params, commit = () => app.commit('mixer');
+    const live = () => app.engine.graph.strips[stripIdx]?.slots[slot]?.fx;
+    const cv = h('canvas', { class: 'eq7-cv' });
+    const F0 = 20, F1 = 20000, GMAX = 18, PAD = { l: 34, r: 10, t: 22, b: 20 };
+    let spec = true, sel = 3, dragI = -1, raf = 0;
+    const geo = () => { const r = cv.getBoundingClientRect(); return { r, w: r.width - PAD.l - PAD.r, hh: r.height - PAD.t - PAD.b }; };
+    const fx2x = (fr, w) => PAD.l + Math.log(fr / F0) / Math.log(F1 / F0) * w;
+    const x2f = (x, w) => F0 * Math.pow(F1 / F0, Math.max(0, Math.min(1, (x - PAD.l) / w)));
+    const g2y = (g, hh) => PAD.t + (1 - (g + GMAX) / (2 * GMAX)) * hh;
+    const y2g = (y, hh) => Math.max(-GMAX, Math.min(GMAX, (1 - (y - PAD.t) / hh) * 2 * GMAX - GMAX));
+    const usesGain = n => { const t = p['t' + n] | 0; return t === 1 || t === 2 || t === 5; };
+    const nodeY = (n, hh) => usesGain(n) ? g2y(p['g' + n], hh) : g2y(0, hh);
+    const set = (k, v) => { p[k] = v; app.touch('param'); syncCtl(); };
+    const N = 260, freqs = new Float32Array(N); for (let i = 0; i < N; i++) freqs[i] = F0 * Math.pow(F1 / F0, i / (N - 1));
+    let specBuf = null;
+    function draw() {
+      const { c, w: W2, h: H2 } = fitCanvas(cv), w = W2 - PAD.l - PAD.r, hh = H2 - PAD.t - PAD.b, fx = live();
+      const bg = c.createLinearGradient(0, PAD.t, 0, PAD.t + hh); bg.addColorStop(0, '#1d1830'); bg.addColorStop(1, '#120f1d');
+      c.fillStyle = '#100d18'; c.fillRect(0, 0, W2, H2); c.fillStyle = bg; c.fillRect(PAD.l, PAD.t, w, hh);
+      // spectrum
+      if (spec && fx?.an && app.engine.ctx) {
+        const an = fx.an, bins = an.frequencyBinCount; if (!specBuf || specBuf.length !== bins) specBuf = new Float32Array(bins);
+        an.getFloatFrequencyData(specBuf); const ny = app.engine.ctx.sampleRate / 2;
+        for (let x = 0; x < w; x += 2) {
+          const fa = x2f(PAD.l + x, w), fb = x2f(PAD.l + x + 2, w); let m = -140;
+          for (let b = Math.floor(fa / ny * bins); b <= Math.min(bins - 1, Math.ceil(fb / ny * bins)); b++) m = Math.max(m, specBuf[b]);
+          const lvl = Math.max(0, Math.min(1, (m + 95) / 75)); if (lvl <= 0) continue;
+          c.fillStyle = `hsla(${280 - lvl * 260}, 90%, ${18 + lvl * 42}%, ${0.25 + lvl * 0.6})`; c.fillRect(PAD.l + x, PAD.t, 2, hh);
+        }
+      }
+      // grid
+      c.font = '10px system-ui'; c.textAlign = 'center';
+      for (const fr of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) { const x = fx2x(fr, w); c.fillStyle = 'rgba(255,255,255,.07)'; c.fillRect(x, PAD.t, 1, hh); c.fillStyle = '#8b96a3'; c.fillText(fr >= 1000 ? fr / 1000 + 'k' : fr, x, H2 - 6); }
+      c.textAlign = 'right';
+      for (const g of [-18, -12, -6, 0, 6, 12, 18]) { const y = g2y(g, hh); c.fillStyle = g === 0 ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.06)'; c.fillRect(PAD.l, y, w, 1); c.fillStyle = '#8b96a3'; c.fillText((g > 0 ? '+' : '') + g, PAD.l - 5, y + 3); }
+      c.textAlign = 'left';
+      const zones = [['SUB', 20, 60], ['LOW', 60, 250], ['LOW MID', 250, 800], ['MID', 800, 2500], ['HIGH MID', 2500, 6000], ['AIR', 6000, 20000]];
+      for (const [nm, a, b] of zones) { const xa = fx2x(a, w), xb = fx2x(b, w); c.fillStyle = 'rgba(255,255,255,.05)'; c.fillRect(xa + 1, 3, xb - xa - 2, 14); c.fillStyle = '#9aa4b1'; c.font = '9px system-ui'; c.textAlign = 'center'; c.fillText(nm, (xa + xb) / 2, 13); }
+      c.textAlign = 'left';
+      if (!fx) return;
+      // selected band's own curve (filled), then total curve
+      const yOf = m => g2y(Math.max(-GMAX, Math.min(GMAX, 20 * Math.log10(m + 1e-9))), hh);
+      if (p['on' + (sel + 1)]) {
+        const mb = fx.response(freqs, sel); c.fillStyle = EQ7_COLORS[sel] + '33'; c.beginPath(); c.moveTo(PAD.l, g2y(0, hh));
+        for (let i = 0; i < N; i++) c.lineTo(PAD.l + i / (N - 1) * w, yOf(mb[i])); c.lineTo(PAD.l + w, g2y(0, hh)); c.fill();
+      }
+      const mt = fx.response(freqs); c.strokeStyle = '#ffffff'; c.lineWidth = 2; c.beginPath();
+      for (let i = 0; i < N; i++) { const x = PAD.l + i / (N - 1) * w, y = yOf(mt[i]); i ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke();
+      for (let i = 0; i < 7; i++) {
+        const n = i + 1, x = fx2x(p['f' + n], w), y = nodeY(n, hh), on = !!p['on' + n];
+        c.beginPath(); c.arc(x, y, i === sel ? 10 : 8.5, 0, 7); c.fillStyle = on ? EQ7_COLORS[i] + (i === sel ? 'ee' : '99') : 'rgba(80,85,95,.6)'; c.fill();
+        c.lineWidth = i === sel ? 2 : 1; c.strokeStyle = on ? '#fff' : '#666'; c.stroke();
+        c.fillStyle = '#120f1d'; c.font = 'bold 10px system-ui'; c.textAlign = 'center'; c.fillText(String(n), x, y + 3.5); c.textAlign = 'left';
+      }
+    }
+    const loop = () => { if (!cv.isConnected) return; draw(); raf = requestAnimationFrame(loop); };
+    const hit = (x, y) => { const { w, hh } = geo(); let best = -1, bd = 14; for (let i = 0; i < 7; i++) { const d = Math.hypot(fx2x(p['f' + (i + 1)], w) - x, nodeY(i + 1, hh) - y); if (d < bd) { bd = d; best = i; } } return best; };
+    const fmtF = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 1 : 2) + ' kHz' : Math.round(v) + ' Hz';
+    const tip = i => { const n = i + 1; hint(`Band ${n} · ${EQ7_TYPES[p['t' + n] | 0][0]} · ${fmtF(p['f' + n])}` + (usesGain(n) ? ` · ${p['g' + n] > 0 ? '+' : ''}${p['g' + n].toFixed(1)} dB` : '') + ` · width ${p['q' + n].toFixed(2)}`); };
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('pointerdown', e => {
+      const { r } = geo(), x = e.clientX - r.left, y = e.clientY - r.top, i = hit(x, y);
+      if (i < 0) return; sel = i; renderBands();
+      if (e.button === 2) { bandMenu(i, e); return; }
+      if (!p['on' + (i + 1)]) set('on' + (i + 1), 1);
+      dragI = i; cv.setPointerCapture(e.pointerId); tip(i);
+    });
+    cv.addEventListener('pointermove', e => {
+      const { r, w, hh } = geo(), x = e.clientX - r.left, y = e.clientY - r.top;
+      if (dragI < 0) { const i = hit(x, y); cv.style.cursor = i >= 0 ? 'move' : 'default'; if (i >= 0) tip(i); return; }
+      const n = dragI + 1; p['f' + n] = Math.round(x2f(x, w) * 10) / 10; if (usesGain(n)) p['g' + n] = Math.round(y2g(y, hh) * 10) / 10;
+      app.touch('param'); syncCtl(); tip(dragI);
+    });
+    cv.addEventListener('pointerup', () => { if (dragI >= 0) { dragI = -1; commit(); } });
+    cv.addEventListener('dblclick', e => { const { r } = geo(), i = hit(e.clientX - r.left, e.clientY - r.top); if (i >= 0) { const n = i + 1; if (usesGain(n) && p['g' + n] !== 0) set('g' + n, 0); else set('on' + n, p['on' + n] ? 0 : 1); commit(); } });
+    cv.addEventListener('wheel', e => { const { r } = geo(), i = hit(e.clientX - r.left, e.clientY - r.top); const k = 'q' + ((i >= 0 ? i : sel) + 1); e.preventDefault(); p[k] = Math.max(0.1, Math.min(18, p[k] * (e.deltaY < 0 ? 1.1 : 0.9))); app.touch('param'); syncCtl(); tip(i >= 0 ? i : sel); clearTimeout(cv._w); cv._w = setTimeout(commit, 400); }, { passive: false });
+    function bandMenu(i, e) {
+      const n = i + 1;
+      popup(e.clientX, e.clientY, [{ title: 'Band ' + n }, ...EQ7_TYPES.map(([l, v]) => ({ label: l, checked: (p['t' + n] | 0) === v, fn: () => { set('t' + n, v); if (!p['on' + n]) set('on' + n, 1); commit(); renderBands(); } })), '-',
+        { label: (p['s' + n] | 0) ? 'Slope: 24 dB/oct ✓' : 'Slope: 12 dB/oct ✓', fn: () => { set('s' + n, (p['s' + n] | 0) ? 0 : 1); commit(); } },
+        { label: p['on' + n] ? 'Disable band' : 'Enable band', fn: () => { set('on' + n, p['on' + n] ? 0 : 1); commit(); renderBands(); } },
+        { label: 'Reset band', fn: () => { set('g' + n, 0); set('q' + n, (p['t' + n] | 0) === 2 ? 1 : 0.7); commit(); renderBands(); } }]);
+    }
+    // per-band controls
+    const bandsEl = h('div', { class: 'eq7-bands' }); let ctls = [];
+    function renderBands() {
+      ctls = [];
+      bandsEl.replaceChildren(...Array.from({ length: 7 }, (_, i) => {
+        const n = i + 1, col = EQ7_COLORS[i];
+        const onB = h('button', { class: 'eq7-on' + (p['on' + n] ? ' on' : ''), style: { '--c': col } }, String(n)); onB.onclick = () => { set('on' + n, p['on' + n] ? 0 : 1); commit(); renderBands(); };
+        const typ = select(EQ7_TYPES, p['t' + n] | 0, v => { set('t' + n, +v); if (!p['on' + n]) set('on' + n, 1); commit(); renderBands(); }, 'sm');
+        const kf = knob({ label: 'Freq', min: 20, max: 20000, curve: 'log', unit: 'Hz', def: FX_DEFS.eq7.params.find(d => d.k === 'f' + n).def, value: p['f' + n], size: 28, onInput: v => set('f' + n, v), onCommit: commit });
+        const kg = knob({ label: 'Gain', min: -18, max: 18, unit: 'dB', def: 0, value: p['g' + n], size: 28, onInput: v => set('g' + n, v), onCommit: commit });
+        const kq = knob({ label: 'Width', min: 0.1, max: 18, curve: 'log', def: (p['t' + n] | 0) === 2 ? 1 : 0.7, value: p['q' + n], size: 28, onInput: v => set('q' + n, v), onCommit: commit });
+        ctls.push({ n, kf, kg, kq });
+        const col1 = h('div', { class: 'eq7-band' + (i === sel ? ' sel' : '') + (p['on' + n] ? '' : ' off'), style: { '--c': col } }, h('div', { class: 'eq7-bh' }, onB, typ), h('div', { class: 'eq7-k' }, kf, usesGain(n) ? kg : h('div', { class: 'kspace eq7-ks' }), kq));
+        col1.addEventListener('pointerdown', () => { if (sel !== i) { sel = i; bandsEl.querySelectorAll('.eq7-band').forEach((b, j) => b.classList.toggle('sel', j === i)); } });
+        return col1;
+      }));
+    }
+    function syncCtl() { for (const c of ctls) { c.kf.set(p['f' + c.n]); c.kg.set(p['g' + c.n]); c.kq.set(p['q' + c.n]); } }
+    renderBands();
+    const onB = toggle(f.on === false ? 'Bypassed' : 'On', f.on !== false, v => { f.on = v; onB.textContent = v ? 'On' : 'Bypassed'; commit(); });
+    const specT = toggle('Spectrum', true, v => { spec = v; });
+    const out = knob({ label: 'Output', min: -18, max: 12, unit: 'dB', def: 0, value: p.out ?? 0, size: 28, onInput: v => set('out', v), onCommit: commit });
+    const flat = h('button', { class: 'btn sm', onclick: () => { for (let n = 1; n <= 7; n++) p['g' + n] = 0; app.touch('param'); syncCtl(); commit(); } }, 'Flatten');
+    requestAnimationFrame(loop);
+    return h('div', { class: 'plug-body eq7' },
+      h('div', { class: 'plug-bar' }, h('b', { class: 'brand eq7-b' }, 'EQ-7'), onB, specT, flat, h('span', { class: 'fx-tip' }, 'Drag a numbered node · wheel = width · right-click = shape · double-click = reset/toggle'), h('div', { style: { marginLeft: 'auto' } }, out)),
+      cv, bandsEl);
   }
 
   /* ---------------- Waveshaper curve editor ---------------- */
