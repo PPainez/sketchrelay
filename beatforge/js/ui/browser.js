@@ -145,6 +145,7 @@ export function initBrowser(app) {
   const idxOf = key => rows.findIndex(r => r.key === key);
 
   function showPreview(r) {
+    app.browserSel = r.kind === 'item' && r.it?.kind === 'sample' ? r.it.id : null; setTimeout(() => app.dropSpare?.(), 0);
     cur = r.kind === 'item' ? r : { it: null, node: r.node };
     const it = cur.it;
     if (!it) { pvName.textContent = '▤ ' + r.node.name; pvMeta.textContent = 'Folder · → or Enter to open' + (/^Packs|^My Samples/.test(r.node.path) ? ' · drag onto the rack to load the whole kit' : ''); }

@@ -300,7 +300,7 @@ export class Engine {
     const off = Math.max(0, Math.min(s.buffer.duration - 0.01, frac * s.buffer.duration)), t0 = this.ctx.currentTime + 0.01;
     src.start(t0, off); this.prev = src;
     const info = this.pvInfo = { id, t0, off, dur: s.buffer.duration, loop };
-    src.onended = () => { if (this.pvInfo === info) this.pvInfo = null; };
+    src.onended = () => { if (this.pvInfo === info) this.pvInfo = null; setTimeout(() => this.app.dropSpare?.(), 0); }; // unload once the preview ends
   }
   // Loop a region of a sample (Loop Slicer preview).
   previewRegion(id, a, b) {

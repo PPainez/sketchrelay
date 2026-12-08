@@ -41,7 +41,7 @@ function loadProject(p, homeId = null) { app.homeId = homeId; if (homeId) localS
 /* ---------------- samples & import ---------------- */
 const AUDIO_RE = /\.(wav|mp3|ogg|oga|flac|aif|aiff|m4a|aac|webm|opus)$/i;
 // ---- lazy samples: only names are known at startup; audio is decoded the first time something needs it ----
-const loading = new Map(), MAX_SPARE = 48;
+const loading = new Map();
 app.loadSample = id => {
   const s = app.samples.get(id); if (!s) return Promise.resolve(null);
   s.used = performance.now(); if (s.buffer) return Promise.resolve(s);
@@ -54,22 +54,26 @@ app.loadSample = id => {
   })();
   loading.set(id, pr); return pr;
 };
-// Free memory: keep at most MAX_SPARE decoded user samples that the project isn't using (browser previews etc).
+// Free memory: a user sample stays decoded only while the project uses it, it is previewing/loading,
+// or it is the item selected in the browser (so a drag into the rack is instant).
 function projectSampleIds() {
   const ids = new Set(); for (const c of app.p?.channels || []) if (c.sampleId) ids.add(c.sampleId);
   for (const m of app.p?.mixer || []) for (const f of m.fx) if (typeof f?.params?.ir === 'string') ids.add(f.params.ir);
   return ids;
 }
 function dropSpare() {
-  const keep = projectSampleIds(), spare = [...app.samples.values()].filter(s => !s.factory && s.buffer && !keep.has(s.id)).sort((a, b) => (a.used || 0) - (b.used || 0));
-  for (const s of spare.slice(0, Math.max(0, spare.length - MAX_SPARE))) { s.buffer = null; s.rev = null; s.revIR = null; }
+  const keep = projectSampleIds(), e = app.engine;
+  for (const id of [e?.pvInfo?.id, e?._pvWant, app.browserSel, ...loading.keys()]) if (id) keep.add(id);
+  for (const s of app.samples.values()) if (!s.factory && s.buffer && !keep.has(s.id)) { s.buffer = null; s.rev = null; s.revIR = null; }
 }
+app.dropSpare = dropSpare;
 app.ensureProjectSamples = async (onProgress) => {
   const need = [...projectSampleIds()].filter(id => { const s = app.samples.get(id); return s && !s.buffer; }); if (!need.length) return;
   let done = 0; const q = [...need];
   await Promise.all(Array.from({ length: 4 }, async () => { while (q.length) { await app.loadSample(q.shift()); onProgress?.(++done, need.length); } }));
   app.emit('change', 'samples-loaded');
 };
+app.on('change', w => { if (w === 'channels' || w === 'chan' || w === 'all' || w === 'undo' || w === 'mixer') setTimeout(dropSpare, 0); });
 app.importFiles = async files => {
   const ids = [], many = files.length > 12;
   for (const { file, path } of files) {
