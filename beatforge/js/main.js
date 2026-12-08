@@ -4,7 +4,7 @@ import { Engine, renderProject, encodeWav } from './engine.js';
 import { analyze, makeSlices, sliceNotes, cut } from './slicer.js';
 import { writeMidi, readMidi, zip } from './files.js';
 import { buildFactory } from './kits.js';
-import { STEP, BEAT, BAR, COLORS, getPat, patLen, songLen, collectEvents, newChannel, newPattern, newProject, normalizeProject, dbPut, dbAll } from './state.js';
+import { STEP, BEAT, BAR, COLORS, getPat, patLen, songLen, collectEvents, newChannel, newPattern, newProject, normalizeProject, dbPut, dbAll, dbGet, dbMeta } from './state.js';
 import { defaultParams } from './instruments.js';
 import { fxDefaults } from './fx.js';
 import { initWindows, win, getWin, resetLayout } from './ui/windows.js';
@@ -25,7 +25,7 @@ const app = window.BF = {
   emit(t, d) { bus.dispatchEvent(new CustomEvent(t, { detail: d })); },
   pat() { return getPat(app.p, app.p.cur) || app.p.patterns[0]; },
   chan(id) { return app.p.channels.find(c => c.id === id); },
-  touch(what) { app.engine.graph?.reconcile(app.p); app.emit('change', what); save(); },
+  touch(what) { app.engine.graph?.reconcile(app.p); app.emit('change', what); save(); if (what !== 'param' && what !== 'notes-live') app.ensureProjectSamples(); },
   commit(what) { app.touch(what); pushHist(); }
 };
 
@@ -40,16 +40,47 @@ function loadProject(p, homeId = null) { app.homeId = homeId; if (homeId) localS
 
 /* ---------------- samples & import ---------------- */
 const AUDIO_RE = /\.(wav|mp3|ogg|oga|flac|aif|aiff|m4a|aac|webm|opus)$/i;
+// ---- lazy samples: only names are known at startup; audio is decoded the first time something needs it ----
+const loading = new Map(), MAX_SPARE = 48;
+app.loadSample = id => {
+  const s = app.samples.get(id); if (!s) return Promise.resolve(null);
+  s.used = performance.now(); if (s.buffer) return Promise.resolve(s);
+  if (loading.has(id)) return loading.get(id);
+  const pr = (async () => {
+    try { const r = await dbGet(id); if (!r) return null; s.buffer = await app.engine.ctx.decodeAudioData(r.data); s.oneshot = s.buffer.duration < 3; }
+    catch { return null; } finally { loading.delete(id); }
+    for (const st of app.engine.graph?.strips || []) for (const sl of st.slots) if (sl?.fx.p?.ir === id) sl.fx.apply('ir'); // reverb impulses
+    app.emit('sample-loaded', id); dropSpare(); return s;
+  })();
+  loading.set(id, pr); return pr;
+};
+// Free memory: keep at most MAX_SPARE decoded user samples that the project isn't using (browser previews etc).
+function projectSampleIds() {
+  const ids = new Set(); for (const c of app.p?.channels || []) if (c.sampleId) ids.add(c.sampleId);
+  for (const m of app.p?.mixer || []) for (const f of m.fx) if (typeof f?.params?.ir === 'string') ids.add(f.params.ir);
+  return ids;
+}
+function dropSpare() {
+  const keep = projectSampleIds(), spare = [...app.samples.values()].filter(s => !s.factory && s.buffer && !keep.has(s.id)).sort((a, b) => (a.used || 0) - (b.used || 0));
+  for (const s of spare.slice(0, Math.max(0, spare.length - MAX_SPARE))) { s.buffer = null; s.rev = null; s.revIR = null; }
+}
+app.ensureProjectSamples = async (onProgress) => {
+  const need = [...projectSampleIds()].filter(id => { const s = app.samples.get(id); return s && !s.buffer; }); if (!need.length) return;
+  let done = 0; const q = [...need];
+  await Promise.all(Array.from({ length: 4 }, async () => { while (q.length) { await app.loadSample(q.shift()); onProgress?.(++done, need.length); } }));
+  app.emit('change', 'samples-loaded');
+};
 app.importFiles = async files => {
-  const ids = [];
+  const ids = [], many = files.length > 12;
   for (const { file, path } of files) {
     if (!AUDIO_RE.test(file.name) && !(file.type || '').startsWith('audio/')) continue;
-    const data = await file.arrayBuffer(); let buffer;
-    try { buffer = await app.engine.ctx.decodeAudioData(data.slice(0)); } catch { toast('Couldn’t read ' + file.name); continue; }
+    const data = await file.arrayBuffer(); let buffer = null;
+    // big kits: just store them (decoded later when used); a few files: decode now to check they work
+    if (!many) { try { buffer = await app.engine.ctx.decodeAudioData(data.slice(0)); } catch { toast('Couldn’t read ' + file.name); continue; } }
     const id = 'u:' + uid(), name = file.name.replace(/\.[^.]+$/, ''), full = path + '/' + name;
     const kind = /impulse|\bir\b|reverb|convol/i.test(full) ? 'ir' : 'sample';
     try { await dbPut({ id, name, path: full, kind, data }); } catch { /* storage full: keep for this session */ }
-    app.samples.set(id, { id, name, path: full, buffer, kind, factory: false, root: 60, oneshot: buffer.duration < 3 });
+    app.samples.set(id, { id, name, path: full, buffer, kind, factory: false, root: 60, oneshot: buffer ? buffer.duration < 3 : true, used: performance.now() });
     ids.push(id);
   }
   if (ids.length) app.emit('samples');
@@ -66,10 +97,8 @@ app.filesFromDrop = async dt => {
   return out;
 };
 async function loadUserSamples() {
-  let recs = []; try { recs = await dbAll(); } catch { return; }
-  for (const r of recs) {
-    try { const buffer = await app.engine.ctx.decodeAudioData(r.data.slice(0)); app.samples.set(r.id, { id: r.id, name: r.name, path: r.path, buffer, kind: r.kind || 'sample', factory: false, root: 60, oneshot: buffer.duration < 3 }); } catch { /* skip */ }
-  }
+  let recs = []; try { recs = await dbMeta(); } catch { return; }
+  for (const r of recs) app.samples.set(r.id, { id: r.id, name: r.name, path: r.path, buffer: null, kind: r.kind || 'sample', factory: false, root: 60, oneshot: true });
 }
 
 /* ---------------- channel / pattern helpers ---------------- */
@@ -111,11 +140,11 @@ app.deleteChannel = id => {
 };
 /* ---- Loop Slicer ---- */
 app.slicerAnalyze = (ch, keep = {}) => {
-  const s = app.samples.get(ch.sampleId); if (!s) return null;
+  const s = app.samples.get(ch.sampleId); if (!s?.buffer) return null;
   const { params, perfect } = analyze(s.id, s.buffer, { ...ch.params, ...keep });
   ch.params = params; return perfect;
 };
-app.slicerReslice = ch => { const s = app.samples.get(ch.sampleId); if (s) ch.params.slices = makeSlices(s.id, s.buffer, ch.params); };
+app.slicerReslice = ch => { const s = app.samples.get(ch.sampleId); if (s?.buffer) ch.params.slices = makeSlices(s.id, s.buffer, ch.params); };
 app.slicerPattern = (ch, quiet) => {
   const pat = app.pat(), notes = sliceNotes(ch.params); pat.notes[ch.id] = notes;
   pat.steps = Math.min(64, Math.max(pat.steps, ch.params.bars * 16));
@@ -123,6 +152,7 @@ app.slicerPattern = (ch, quiet) => {
 };
 app.openInSlicer = (sid, chId) => {
   const s = app.samples.get(sid); if (!s) return;
+  if (!s.buffer) { app.loadSample(sid).then(r => r && app.openInSlicer(sid, chId)); return; }
   let ch = chId && app.chan(chId);
   if (!ch) { ch = newChannel('slicer', s.name, { sampleId: sid, color: '#ef7f4d' }); link(ch); app.p.channels.push(ch); }
   else ch.sampleId = sid;
@@ -134,7 +164,7 @@ app.openInSlicer = (sid, chId) => {
 };
 // Save the trimmed loop (optionally re-timed to the project tempo) or every slice as new samples.
 app.slicerExport = async (ch, what) => {
-  const s = app.samples.get(ch.sampleId), p = ch.params; if (!s) return;
+  const s = await app.loadSample(ch.sampleId), p = ch.params; if (!s) return;
   const base = s.name.replace(/\s*\(.*\)$/, ''), out = [];
   const add = async (buffer, path, name) => {
     const data = await encodeWav(buffer).arrayBuffer(), id = 'u:' + uid();
@@ -464,8 +494,8 @@ app.goHome = goHome;
 async function saveProjectFile() {
   const used = new Set(app.p.channels.map(c => c.sampleId).filter(id => id?.startsWith('u:')));
   for (const m of app.p.mixer) for (const f of m.fx) if (f?.params?.ir?.startsWith?.('u:')) used.add(f.params.ir);
-  let recs = []; try { recs = await dbAll(); } catch { /* */ }
-  const samples = recs.filter(r => used.has(r.id)).map(r => ({ id: r.id, name: r.name, path: r.path, kind: r.kind, b64: ab2b64(r.data) }));
+  const recs = []; for (const id of used) { try { const r = await dbGet(id); if (r) recs.push(r); } catch { /* */ } }
+  const samples = recs.map(r => ({ id: r.id, name: r.name, path: r.path, kind: r.kind, b64: ab2b64(r.data) }));
   download(new Blob([JSON.stringify({ beatforge: 2, project: app.p, samples })], { type: 'application/json' }), (app.p.name || 'beat').replace(/[^\w\- ]+/g, '') + '.bfp');
   toast('Project saved to your Downloads');
 }
@@ -542,13 +572,14 @@ async function boot(start = { kind: 'continue' }) {
   msg.textContent = 'Building factory sounds…';
   const fac = await buildFactory(app.engine.ctx.sampleRate, (i, n) => { msg.textContent = `Building factory sounds… ${Math.round(i / n * 100)}%`; });
   for (const s of fac) app.samples.set(s.id, s);
-  msg.textContent = 'Loading your samples…'; await loadUserSamples();
+  msg.textContent = 'Loading your sample list…'; await loadUserSamples();
   let p = null;
   if (start.kind === 'continue') { try { p = JSON.parse(localStorage.getItem(PKEY)); } catch { p = null; } app.homeId = localStorage.getItem('bf_home_id') || null; }
   else if (start.kind === 'rec') { p = start.rec.data; app.homeId = start.rec.id; }
   else { p = newProject(app.samples, !!start.demo); app.homeId = null; }
   if (app.homeId) localStorage.setItem('bf_home_id', app.homeId); else localStorage.removeItem('bf_home_id');
   app.p = normalizeProject(p && p.v === 2 ? p : newProject(app.samples, true));
+  await app.ensureProjectSamples((i, n) => { msg.textContent = `Loading this project's sounds… ${i}/${n}`; });
   app.engine.build(); pushHist();
   $('#boot').remove(); $('#app').hidden = false; document.body.classList.remove('booting'); if (localStorage.getItem('bf_lite') === '1') document.body.classList.add('lite');
   const tb = buildTop();

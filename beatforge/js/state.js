@@ -113,12 +113,26 @@ export function collectEvents(p, mode, curId, a, b, first) {
 }
 
 /* ---------- IndexedDB: user samples ---------- */
-const DBN = 'beatforge', ST = 'samples';
+// 'samples' holds the audio bytes; 'meta' holds just names/paths so startup never has to read the audio.
+const DBN = 'beatforge', ST = 'samples', MT = 'meta';
 let dbp = null;
 function db() {
-  return dbp ||= new Promise((res, rej) => { const r = indexedDB.open(DBN, 1); r.onupgradeneeded = () => r.result.createObjectStore(ST, { keyPath: 'id' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  return dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open(DBN, 2);
+    r.onupgradeneeded = e => {
+      const d = r.result, t = r.transaction;
+      if (!d.objectStoreNames.contains(ST)) d.createObjectStore(ST, { keyPath: 'id' });
+      if (!d.objectStoreNames.contains(MT)) {
+        const m = d.createObjectStore(MT, { keyPath: 'id' });
+        if (e.oldVersion >= 1) t.objectStore(ST).openCursor().onsuccess = ev => { const c = ev.target.result; if (!c) return; const v = c.value; m.put({ id: v.id, name: v.name, path: v.path, kind: v.kind }); c.continue(); };
+      }
+    };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
 }
-const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(ST, mode); const r = fn(t.objectStore(ST)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
-export const dbPut = rec => tx('readwrite', s => s.put(rec));
-export const dbDel = id => tx('readwrite', s => s.delete(id));
-export const dbAll = () => tx('readonly', s => s.getAll());
+const tx = async (stores, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(stores, mode); const r = fn(t); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+export const dbPut = rec => tx([ST, MT], 'readwrite', t => { t.objectStore(MT).put({ id: rec.id, name: rec.name, path: rec.path, kind: rec.kind }); return t.objectStore(ST).put(rec); });
+export const dbDel = id => tx([ST, MT], 'readwrite', t => { t.objectStore(MT).delete(id); return t.objectStore(ST).delete(id); });
+export const dbGet = id => tx([ST], 'readonly', t => t.objectStore(ST).get(id));
+export const dbMeta = () => tx([MT], 'readonly', t => t.objectStore(MT).getAll());
+export const dbAll = () => tx([ST], 'readonly', t => t.objectStore(ST).getAll());

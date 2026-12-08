@@ -207,6 +207,7 @@ export class Engine {
     this.graph = new Graph(this.ctx, this.app.p, this.app.samples);
     this.graph.gridFn = pt => { if (!this.playing) return this.ctx.currentTime; const now = this.ctx.currentTime + 0.03, abs = this.anchorTick + (now - this.anchorTime) / this.spt(); return this.timeOf(Math.ceil(abs / pt) * pt); };
     this.sleepTimer = setInterval(() => this.graph.sleepCheck(), 1000);
+    this.graph.env.need = id => this.app.loadSample?.(id);
     this.graph.env.anchor = () => { if (!this.playing) return null; const li = this.loopInfo(); return { t: this.anchorTime, b: this.anchorTick / PPQ, bpm: this.app.p.bpm, A: li.A / PPQ, L: li.L / PPQ }; };
     this.pvg = this.ctx.createGain(); this.pvg.gain.value = 0.8; this.pvg.connect(this.graph.preview);
   }
@@ -291,7 +292,9 @@ export class Engine {
   previewNote(chId, key, vel = 0.8, dur = 0.25) { const c = this.graph.chans.get(chId); if (!c) return; this.app.kick?.(1500); if (this.ctx.state !== 'running') this.ctx.resume(); c.inst.noteOn(this.ctx.currentTime + 0.005, key + (c.ch.pitch || 0), vel, dur); }
   // Browser preview: plays a sample from `frac` (0..1) and exposes progress via this.pvInfo.
   previewSample(id, frac = 0, loop = false) {
-    this.stopPreview(); const s = this.app.samples.get(id); if (!s?.buffer) return;
+    this.stopPreview(); const s = this.app.samples.get(id); if (!s) return;
+    if (!s.buffer) { this._pvWant = id; this.app.loadSample(id).then(r => { if (r && this._pvWant === id) this.previewSample(id, frac, loop); }); return; }
+    this._pvWant = null; s.used = performance.now();
     if (this.ctx.state !== 'running') this.ctx.resume();
     const src = this.ctx.createBufferSource(); src.buffer = s.buffer; src.loop = loop; src.connect(this.pvg);
     const off = Math.max(0, Math.min(s.buffer.duration - 0.01, frac * s.buffer.duration)), t0 = this.ctx.currentTime + 0.01;
@@ -317,6 +320,7 @@ export class Engine {
     inst._kill = setTimeout(() => { if (this.pvInst === inst) { this.pvInst = null; this.pvInfo = null; } inst.dispose(); }, (total + 1.5) * 1000);
   }
   stopPreview() {
+    this._pvWant = null;
     try { this.prev?.stop(); } catch { /* */ } this.prev = null;
     if (this.pvInst) { const i = this.pvInst; this.pvInst = null; i.panic?.(); clearTimeout(i._kill); setTimeout(() => i.dispose(), 300); }
     this.pvInfo = null;
@@ -325,6 +329,7 @@ export class Engine {
 
 // Render the song (or the current pattern, looped) faster than realtime.
 export async function renderProject(app, { mode = 'song', loops = 4, tail = 3 } = {}) {
+  await app.ensureProjectSamples?.();
   const p = app.p, sr = app.engine.ctx.sampleRate, spt = 60 / (p.bpm * PPQ);
   let L, evs;
   if (mode === 'song') { L = songLen(p); evs = collectEvents(p, 'song', p.cur, 0, L, false); }

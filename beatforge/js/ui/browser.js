@@ -59,7 +59,7 @@ export function initBrowser(app) {
     if (cur?.it?.kind !== 'sample') { if (cur?.it?.kind === 'inst') preview(cur.it, 0, true); return; }
     const r = pvCv.getBoundingClientRect(); preview(cur.it, Math.max(0, (e.clientX - r.left) / r.width), true);
   });
-  pvCv.addEventListener('dragstart', e => { if (cur?.it?.kind === 'sample') setDrag(e, cur.it); else e.preventDefault(); });
+  pvCv.addEventListener('dragstart', e => { if (cur?.it?.kind === 'sample') { app.loadSample(cur.it.id); setDrag(e, cur.it); } else e.preventDefault(); });
 
   root.append(
     h('div', { class: 'br-head' }, h('b', null, 'Browser'), h('span', { class: 'br-sub' }, '↑ ↓ to browse · drag into rack, playlist or mixer')),
@@ -130,6 +130,7 @@ export function initBrowser(app) {
   }
   function select(i, { play = false } = {}) {
     if (!rows.length) return; i = Math.max(0, Math.min(rows.length - 1, i));
+    if (rows[i]?.kind === 'more') { rows[i].el.onclick(); select(i, { play }); return; }
     const r = rows[i]; selKey = r.key;
     for (const x of rows) x.el.classList.toggle('sel', x === r);
     r.el.scrollIntoView({ block: 'nearest' });
@@ -147,7 +148,7 @@ export function initBrowser(app) {
     cur = r.kind === 'item' ? r : { it: null, node: r.node };
     const it = cur.it;
     if (!it) { pvName.textContent = '▤ ' + r.node.name; pvMeta.textContent = 'Folder · → or Enter to open' + (/^Packs|^My Samples/.test(r.node.path) ? ' · drag onto the rack to load the whole kit' : ''); }
-    else if (it.kind === 'sample') { const s = app.samples.get(it.id), b = s?.buffer; pvName.textContent = it.name; pvMeta.textContent = b ? `${b.duration.toFixed(2)} s · ${b.numberOfChannels === 1 ? 'mono' : 'stereo'} · ${Math.round(b.sampleRate / 100) / 10} kHz · ${s.factory ? 'factory' : 'your sample'}` : ''; }
+    else if (it.kind === 'sample') { const s = app.samples.get(it.id), b = s?.buffer; pvName.textContent = it.name; pvMeta.textContent = b ? `${b.duration.toFixed(2)} s · ${b.numberOfChannels === 1 ? 'mono' : 'stereo'} · ${Math.round(b.sampleRate / 100) / 10} kHz · ${s.factory ? 'factory' : 'your sample'}` : 'Loading…'; if (!b) app.loadSample(it.id).then(() => { if (cur?.it === it) showPreview(r); }); }
     else if (it.kind === 'inst') { pvName.textContent = it.name; pvMeta.textContent = (INST_NAMES[it.type] || it.type) + (it.preset ? ' preset' : '') + (it.cat ? ' · ' + it.cat : '') + ' · Enter adds it to the rack'; }
     else if (it.kind === 'fx') { pvName.textContent = it.name; pvMeta.textContent = 'Effect · Enter adds it to the selected channel’s mixer track'; }
     else if (it.kind === 'mxpreset') { pvName.textContent = it.name; pvMeta.textContent = 'Mixer preset · drag onto a mixer track, or Enter to load it on the selected channel’s track'; }
@@ -209,7 +210,7 @@ export function initBrowser(app) {
       h('span', { class: 'br-ic', style: it.color ? { color: it.color } : null }, it.icon), h('span', { class: 'br-nm' }, it.name),
       it.sub ? h('span', { class: 'br-sub' }, it.sub) : null, showPath ? h('span', { class: 'br-sub' }, it.path.split('/').slice(0, -1).join(' › ')) : null);
     const row = { el: r, key, kind: 'item', it, parent };
-    r.addEventListener('dragstart', e => setDrag(e, it));
+    r.addEventListener('dragstart', e => { if (it.kind === 'sample') app.loadSample(it.id); setDrag(e, it); });
     r.addEventListener('click', () => select(rows.indexOf(row), { play: true }));
     r.addEventListener('dblclick', () => activate(row));
     r.addEventListener('contextmenu', e => {
@@ -239,7 +240,10 @@ export function initBrowser(app) {
     const kids = [...n.kids.values()];
     if (depth === 0) kids.sort((a, b) => (ORDER.indexOf(a.name) + 99) % 99 - (ORDER.indexOf(b.name) + 99) % 99);
     for (const k of kids) { const fr = folderRow(k, depth, parent); rows.push(fr); if (open.has(k.path)) renderNode(k, depth + 1, fr.key); }
-    for (const it of n.items) rows.push(itemRow(it, depth, parent, false));
+    // huge folders (big drum kits): build rows in chunks instead of thousands at once
+    const lim = shown.get(n.path) || 200, list = n.items.length > lim ? n.items.slice(0, lim) : n.items;
+    for (const it of list) rows.push(itemRow(it, depth, parent, false));
+    if (n.items.length > lim) { const el = h('div', { class: 'br-more', style: { paddingLeft: (10 + depth * 14) + 'px' } }, `Show ${Math.min(200, n.items.length - lim)} more… (${n.items.length - lim} hidden)`); el.onclick = () => { shown.set(n.path, lim + 200); render(); }; rows.push({ kind: 'more', key: 'more:' + n.path, el }); }
   }
   function render() {
     const top = build(); rows = [];
@@ -252,7 +256,11 @@ export function initBrowser(app) {
   }
   function frame() { if (pvDirty || app.engine.pvInfo) { drawPreview(); pvDirty = !!app.engine.pvInfo; } }
 
-  app.on('change', w => { if (w !== 'param' && w !== 'notes-live' && w !== 'sel' && w !== 'pattern') render(); });
+  const shown = new Map();
+  // only rebuild the tree for changes that affect what it lists (not every note or knob move)
+  const AFFECTS = new Set(['all', 'undo', 'patterns', 'channels', 'chan', 'name', 'presets', 'samples']);
+  app.on('change', w => { if (AFFECTS.has(w)) render(); });
+  app.on('sample-loaded', id => { if (cur?.it?.id === id) { pvDirty = true; app.kick?.(); } });
   app.on('samples', render);
   if (app.engine.pvg) app.engine.pvg.gain.value = LS('vol', 0.8);
   render();

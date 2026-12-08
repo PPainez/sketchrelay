@@ -67,6 +67,7 @@ export function initPlugins(app) {
     const drawW = () => {
       const { c, w, h: H } = fitCanvas(cv); c.fillStyle = '#15191d'; c.fillRect(0, 0, w, H);
       if (!s) { c.fillStyle = '#6b7480'; c.font = '13px system-ui'; c.fillText('Drop a sample here (from the browser or your files)', 14, H / 2); return; }
+      if (!s.buffer) { c.fillStyle = '#6b7480'; c.font = '13px system-ui'; c.fillText('Loading ' + s.name + '…', 14, H / 2); app.loadSample(s.id).then(() => cv.isConnected && drawW()); return; }
       drawWave(c, s.buffer, 0, 6, w, H - 12, ch.color, p.reverse ? 1 : 0, p.reverse ? 0 : 1);
       if (p.reverse) { c.save(); c.translate(w, 0); c.scale(-1, 1); c.clearRect(0, 0, w, H); c.fillStyle = '#15191d'; c.fillRect(0, 0, w, H); drawWave(c, s.buffer, 0, 6, w, H - 12, ch.color); c.restore(); }
       const x = (p.start || 0) * w; c.fillStyle = 'rgba(0,0,0,.45)'; c.fillRect(0, 0, x, H); c.fillStyle = '#7dffa1'; c.fillRect(x, 0, 2, H);

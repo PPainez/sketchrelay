@@ -110,7 +110,7 @@ export function initPlaylist(app) {
     for (let i = app.p.playlist.clips.length - 1; i >= 0; i--) { const c = app.p.playlist.clips[i]; if (c.track === tr && t >= c.start && t <= c.start + c.len) return c; }
     return null;
   }
-  function audioLenTicks(chId) { const c = app.chan(chId), s = c && app.samples.get(c.sampleId); if (!s) return BAR; return Math.max(STEP, Math.round(s.buffer.duration / app.engine.spt())); }
+  function audioLenTicks(chId) { const c = app.chan(chId), s = c && app.samples.get(c.sampleId); if (!s?.buffer) return BAR; return Math.max(STEP, Math.round(s.buffer.duration / app.engine.spt())); }
   function newClip(src, track, start) {
     const len = src.kind === 'pattern' ? patLen(getPat(app.p, src.ref)) : src.kind === 'auto' ? Math.ceil(autoLen(app.p.autos.find(a => a.id === src.ref)) / BAR) * BAR : audioLenTicks(src.ref);
     const c = { id: uid(), kind: src.kind, ref: src.ref, track, start, len, off: 0 }; app.p.playlist.clips.push(c); return c;
@@ -150,7 +150,7 @@ export function initPlaylist(app) {
         c.stroke();
       } else if (ch && ih > 4) {
         const s = app.samples.get(ch.sampleId);
-        if (s) { const spt = app.engine.spt(), dur = s.buffer.duration, f0 = (cl.off * spt) / dur, f1 = ((cl.off + cl.len) * spt) / dur; drawWave(c, s.buffer, x + 1, iy, Math.max(1, Math.min(cw - 2, (Math.min(1, f1) - f0) / (f1 - f0) * cw)), ih, 'rgba(255,255,255,.75)', f0, Math.min(1, f1)); }
+        if (s?.buffer) { const spt = app.engine.spt(), dur = s.buffer.duration, f0 = (cl.off * spt) / dur, f1 = ((cl.off + cl.len) * spt) / dur; drawWave(c, s.buffer, x + 1, iy, Math.max(1, Math.min(cw - 2, (Math.min(1, f1) - f0) / (f1 - f0) * cw)), ih, 'rgba(255,255,255,.75)', f0, Math.min(1, f1)); }
       }
       c.globalAlpha = 1;
     }
@@ -272,6 +272,7 @@ export function initPlaylist(app) {
     return false;
   };
 
+  app.on('sample-loaded', () => { st.dirty = true; renderPick(); app.kick?.(); });
   app.on('change', w => {
     if (w === 'all' || w === 'undo') st.sel.clear();
     if (w !== 'param' && w !== 'notes-live') { refreshSrc(); renderHeads(); renderPick(); }

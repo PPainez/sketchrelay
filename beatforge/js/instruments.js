@@ -180,7 +180,7 @@ class Sampler {
   constructor(ctx, ch, env) { this.ctx = ctx; this.env = env; this.output = ctx.createGain(); this.voices = new Map(); this.set(ch); }
   set(ch) { this.p = { ...SAMPLER_DEF, ...ch.params }; this.sid = ch.sampleId; }
   buf() {
-    const s = this.env.samples.get(this.sid); if (!s || !s.buffer) return null;
+    const s = this.env.samples.get(this.sid); if (!s) return null; if (!s.buffer) { this.env.need?.(this.sid); return null; }
     if (this.p.reverse) return s.rev || (s.rev = reverseBuffer(s.buffer));
     return s.buffer;
   }
