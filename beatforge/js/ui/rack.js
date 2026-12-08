@@ -132,6 +132,7 @@ export function initRack(app) {
 
   function menu(e, ch, pat) {
     const idx = app.p.channels.indexOf(ch);
+    const shift = d => { const L = patLen(pat); (pat.notes[ch.id] || []).forEach(n => { n.t = ((n.t + d * STEP) % L + L) % L; }); app.commit('notes'); };
     const fill = n => { const a = pat.notes[ch.id] = []; for (let i = 0; i < pat.steps; i += n) a.push({ t: i * STEP, d: STEP, k: 60, v: 0.78 }); app.commit('notes'); };
     popup(e.clientX, e.clientY, [
       { title: ch.name },
@@ -147,6 +148,9 @@ export function initRack(app) {
       '-',
       { label: 'Fill every 2 steps', fn: () => fill(2) }, { label: 'Fill every 4 steps', fn: () => fill(4) }, { label: 'Fill every 8 steps', fn: () => fill(8) },
       { label: 'Clear notes in this pattern', fn: () => { delete pat.notes[ch.id]; app.commit('notes'); } },
+      { label: 'Shift steps left', fn: () => shift(-1) }, { label: 'Shift steps right', fn: () => shift(1) },
+      { label: 'Reverse', fn: () => { const L = patLen(pat); (pat.notes[ch.id] || []).forEach(n => { n.t = Math.max(0, L - n.t - n.d); }); app.commit('notes'); } },
+      { label: 'Randomize steps', fn: () => { const a = pat.notes[ch.id] = []; for (let i = 0; i < pat.steps; i++) if (Math.random() < (i % 4 === 0 ? 0.55 : 0.28)) a.push({ t: i * STEP, d: STEP, k: 60, v: 0.55 + Math.random() * 0.4 }); app.commit('notes'); } },
       '-',
       { label: 'Move up', disabled: idx === 0, fn: () => { app.p.channels.splice(idx, 1); app.p.channels.splice(idx - 1, 0, ch); app.commit('channels'); } },
       { label: 'Move down', disabled: idx === app.p.channels.length - 1, fn: () => { app.p.channels.splice(idx, 1); app.p.channels.splice(idx + 1, 0, ch); app.commit('channels'); } },

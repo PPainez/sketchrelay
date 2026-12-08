@@ -281,3 +281,19 @@ body.nobrowser #browser { display: none; }
 .brand.au-b { color: #c993ff; }
 .tbtn.tools { padding: 2px 8px; white-space: nowrap; flex: none; }
 .wtools .sel.sm { max-width: 120px; }
+
+/* piano roll extras */
+.pr-chord { font: 700 12px ui-monospace, monospace; color: var(--ok); min-width: 46px; padding: 0 4px; white-space: nowrap; }
+.tooldlg { min-width: 340px; }
+.dlg-form { display: flex; flex-direction: column; gap: 7px; margin-bottom: 12px; }
+.dlg-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dlg-field > span { color: var(--dim); }
+.dlg-field .sel { min-width: 190px; max-width: 240px; }
+
+.tp.tap { width: auto; padding: 0 7px; font-size: 10px; font-weight: 800; color: var(--dim); }
+.tp.tap:active { background: var(--acc); color: #1b1206; }
+.win[data-id="piano"] .wbar { height: auto; min-height: 30px; flex-wrap: wrap; padding: 3px 6px 3px 10px; row-gap: 3px; }
+.win[data-id="piano"] .wtitle { flex: 1 1 auto; }
+.win[data-id="piano"] .wtools { order: 3; flex: 1 1 100%; justify-content: flex-start; flex-wrap: wrap; row-gap: 3px; overflow: visible; }
+.win[data-id="piano"] .wx { order: 2; }
+.pr-chord { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }

@@ -2,8 +2,9 @@
 import { $, h, uid, knob, numbox, select, toggle, popup, toast, setHintEl, hint, download, isTyping, askText, debounce, noteName } from './util.js';
 import { Engine, renderProject, encodeWav } from './engine.js';
 import { analyze, makeSlices, sliceNotes, cut } from './slicer.js';
+import { writeMidi, readMidi, zip } from './files.js';
 import { buildFactory } from './kits.js';
-import { STEP, BEAT, BAR, COLORS, getPat, patLen, newChannel, newPattern, newProject, normalizeProject, dbPut, dbAll } from './state.js';
+import { STEP, BEAT, BAR, COLORS, getPat, patLen, songLen, collectEvents, newChannel, newPattern, newProject, normalizeProject, dbPut, dbAll } from './state.js';
 import { defaultParams } from './instruments.js';
 import { fxDefaults } from './fx.js';
 import { initWindows, win, getWin, resetLayout } from './ui/windows.js';
@@ -209,6 +210,64 @@ app.slicesToChannels = async chId => {
   delete pat.notes[ch.id]; ch.mute = true;
   app.commit('channels'); toast(`Made ${used.size} channels from the slices (the slicer is muted)`, 3200);
 };
+/* ---- MIDI files ---- */
+const GM_DRUMS = { 35: 'Kick', 36: 'Kick', 37: 'Rim', 38: 'Snare', 40: 'Snare', 39: 'Clap', 42: 'Hi-Hat', 44: 'Hi-Hat', 46: 'Open Hat', 49: 'Crash', 57: 'Crash', 41: 'Perc', 43: 'Perc', 45: 'Perc', 47: 'Perc', 48: 'Perc', 50: 'Perc', 56: 'Rim' };
+app.exportMidi = (mode = 'pattern') => {
+  const p = app.p, tracks = [];
+  const evs = mode === 'song' ? collectEvents(p, 'song', p.cur, 0, songLen(p), false) : collectEvents(p, 'pat', p.cur, 0, patLen(app.pat()), false);
+  for (const ch of p.channels) {
+    const notes = evs.filter(e => e.ch === ch.id && e.kind === 'note' && !e.sl).map(e => ({ t: e.tick, d: e.dur, k: e.key, v: e.vel }));
+    if (notes.length) tracks.push({ name: ch.name, notes, drum: ch.type === 'sampler' && ch.params.oneshot && notes.every(n => n.k === 60) });
+  }
+  if (!tracks.length) { toast('Nothing to export — add some notes first'); return; }
+  const name = (mode === 'song' ? (p.name || 'song') : app.pat().name).replace(/[^\w\- ]+/g, '');
+  download(new Blob([writeMidi(tracks, p.bpm)], { type: 'audio/midi' }), name + '.mid'); toast('Exported ' + name + '.mid');
+};
+app.importMidiFile = async (file, intoChannel) => {
+  let m; try { m = readMidi(await file.arrayBuffer()); } catch (e) { toast(e.message); return; }
+  if (!m.tracks.length) { toast('No notes in that MIDI file'); return; }
+  if (intoChannel) { const arr = (app.pat().notes[intoChannel] ||= []); for (const t of m.tracks) if (t.channel !== 9) arr.push(...t.notes); app.commit('notes'); toast('Imported ' + file.name); return; }
+  const pat = newPattern(app.p); pat.name = file.name.replace(/\.midi?$/i, ''); pat.steps = 16; app.p.patterns.push(pat);
+  for (const t of m.tracks) {
+    if (t.channel === 9) {
+      const byKey = new Map(); for (const n of t.notes) { if (!byKey.has(n.k)) byKey.set(n.k, []); byKey.get(n.k).push(n); }
+      for (const [k, ns] of byKey) {
+        const nm = GM_DRUMS[k] || 'Perc', sid = 'f:Packs/Trap Kit/' + nm;
+        const ch = app.samples.has(sid) ? app.addSamplerChannel(sid, { quiet: true }) : app.addSamplerChannel('f:Packs/Trap Kit/Perc', { quiet: true });
+        ch.name = nm; pat.notes[ch.id] = ns.map(n => ({ ...n, k: 60, d: Math.min(n.d, 24) }));
+      }
+    } else {
+      const nm = t.name.toLowerCase(), avg = t.notes.reduce((s, n) => s + n.k, 0) / t.notes.length;
+      const preset = /bass/.test(nm) || avg < 48 ? 'Analog Bass' : /pad|string|choir/.test(nm) ? 'Warm Pad' : /lead|synth/.test(nm) ? 'Saw Lead' : /bell|glock/.test(nm) ? 'Glockenspiel' : 'E. Piano';
+      const ch = newChannel('zenith', t.name.slice(0, 24), { preset, color: COLORS[app.p.channels.length % COLORS.length] }); link(ch); app.p.channels.push(ch);
+      pat.notes[ch.id] = t.notes;
+    }
+  }
+  pat.steps = Math.min(64, Math.max(16, Math.ceil(patLen(pat) / 24 / 16) * 16));
+  app.p.cur = pat.id;
+  if (m.bpm) app.engine.setTempo(Math.round(m.bpm * 100) / 100);
+  app.commit('patterns'); toast(`Imported ${file.name}: ${m.tracks.length} track${m.tracks.length > 1 ? 's' : ''}` + (m.bpm ? ` · ${Math.round(m.bpm)} BPM` : ''), 3200);
+};
+/* ---- stems: one WAV per mixer track, zipped ---- */
+app.exportStems = async () => {
+  const p = app.p, mode = p.playlist.clips.length ? 'song' : 'pat';
+  const groups = new Map(); for (const ch of p.channels) { if (ch.mute) continue; if (!groups.has(ch.mixer)) groups.set(ch.mixer, []); groups.get(ch.mixer).push(ch.id); }
+  if (!groups.size) { toast('No channels to export'); return; }
+  const ov = h('div', { class: 'dlg-ov' }, h('div', { class: 'dlg' }, h('div', { class: 'dlg-t' }, 'Exporting stems…'), h('div', { class: 'fx-tip', id: 'stemMsg' }, '')));
+  document.body.append(ov);
+  try {
+    const files = []; let i = 0;
+    for (const [mix, ids] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+      const tmp = JSON.parse(JSON.stringify(p)); tmp.channels.forEach(c => { c.mute = c.mute || !ids.includes(c.id); });
+      const label = (mix === 0 ? 'Master' : String(mix).padStart(2, '0') + ' ' + p.mixer[mix].name).replace(/[^\w\- ]+/g, '');
+      $('#stemMsg').textContent = `${++i}/${groups.size}: ${label}`;
+      const buf = await renderProject({ p: tmp, samples: app.samples, engine: app.engine }, { mode });
+      files.push({ name: label + '.wav', data: new Uint8Array(await encodeWav(buf).arrayBuffer()) });
+    }
+    download(zip(files), (p.name || 'beat').replace(/[^\w\- ]+/g, '') + ' stems.zip'); toast(`Exported ${files.length} stems`);
+  } catch (e) { console.error(e); toast('Stem export failed: ' + e.message); }
+  finally { ov.remove(); }
+};
 app.linkFreeInsert = id => { const ch = app.chan(id); if (ch) { link(ch); app.commit('chan'); } };
 app.addFxToSelected = type => { const ch = app.chan(app.p.sel); const i = ch?.mixer || 0; const k = app.p.mixer[i].fx.findIndex(x => !x); if (k < 0) { toast('No free FX slot on that track'); return; } app.p.mixer[i].fx[k] = { type, on: true, mix: 1, params: fxDefaults(type) }; app.commit('mixer'); app.views.mixer.select(i); app.showWin('mixer'); app.openFx(i, k); };
 app.newPattern = () => { const p = newPattern(app.p); app.p.patterns.push(p); app.p.cur = p.id; app.commit('patterns'); };
@@ -243,6 +302,11 @@ function buildTop() {
       '-',
       { label: 'Export song as WAV', fn: () => exportWav('song') },
       { label: 'Export current pattern as WAV (4 loops)', fn: () => exportWav('pat') },
+      { label: 'Export stems (one WAV per mixer track, .zip)', fn: () => app.exportStems() },
+      '-',
+      { label: 'Import MIDI file…', fn: () => midiIn.click() },
+      { label: 'Export pattern as MIDI', fn: () => app.exportMidi('pattern') },
+      { label: 'Export song as MIDI', fn: () => app.exportMidi('song') },
       '-',
       { label: 'Import audio files…', fn: () => $('#browser input[type=file]:not([webkitdirectory])').click() },
       { label: 'Import a folder / drum kit…', fn: () => $('#browser input[webkitdirectory]').click() },
@@ -256,6 +320,7 @@ function buildTop() {
   const editBtn = h('button', { class: 'menu-btn edit' }, 'Edit');
   editBtn.onclick = () => { const r = editBtn.getBoundingClientRect(); popup(r.left, r.bottom + 2, [{ label: 'Undo', key: 'Ctrl+Z', fn: app.undo }, { label: 'Redo', key: 'Ctrl+Y', fn: app.redo }]); };
   const projIn = h('input', { type: 'file', accept: '.bfp,.json,application/json', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openProjectFile(f); } });
+  const midiIn = h('input', { type: 'file', accept: '.mid,.midi,audio/midi', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (f) app.importMidiFile(f); } });
 
   const patBtn = h('button', { class: 'mode', title: 'Pattern mode — loop the selected pattern' }, 'PAT');
   const songBtn = h('button', { class: 'mode', title: 'Song mode — play the playlist arrangement' }, 'SONG');
@@ -269,6 +334,9 @@ function buildTop() {
   rec.onclick = () => { app.rec = !app.rec; rec.classList.toggle('on', app.rec); hint(app.rec ? 'Recording armed — press play, then play notes with your keyboard (Z S X D C…) or MIDI' : 'Recording off'); };
   const tempo = numbox({ value: app.p.bpm, min: 20, max: 300, step: 1, fine: 0.1, pps: 4, cls: 'tempo', title: 'Tempo (BPM)', fmt: v => (+v).toFixed(v % 1 ? 1 : 0), onInput: v => { app.engine.setTempo(v); app.touch('param'); }, onCommit: () => app.commit('bpm') });
   const time = h('div', { class: 'time', title: 'Bar : beat : step' }, '1:1:1');
+  let taps = [];
+  const tapB = h('button', { class: 'tp tap', title: 'Tap tempo — click in time with the beat' }, 'TAP');
+  tapB.onclick = () => { const now = performance.now(); taps = taps.filter(t => now - t < 2500); taps.push(now); if (taps.length >= 3) { const iv = (taps[taps.length - 1] - taps[0]) / (taps.length - 1), bpm = Math.round(60000 / iv); if (bpm >= 40 && bpm <= 300) { app.engine.setTempo(bpm); tempo.set(bpm); app.touch('param'); clearTimeout(tapB._c); tapB._c = setTimeout(() => app.commit('bpm'), 1500); hint('Tap tempo: ' + bpm + ' BPM'); } } };
   const patSel = h('select', { class: 'sel patsel', title: 'Current pattern' }); patSel.onchange = () => { app.p.cur = patSel.value; app.touch('pattern'); };
   patSel.addEventListener('keydown', e => e.stopPropagation());
   const patMenu = h('button', { class: 'tbtn', title: 'Pattern options' }, '⋯');
@@ -289,9 +357,9 @@ function buildTop() {
   const winBtn = (id, label, key) => { const b = h('button', { class: 'wbtn', title: label + (key ? ' (' + key + ')' : ''), dataset: { w: id } }, label); b.onclick = () => app.showWin(id); return b; };
   top.append(
     h('div', { class: 'tb-row' },
-      h('div', { class: 'logo' }, 'Beat', h('b', null, 'Forge')), fileBtn, editBtn, projIn,
+      h('div', { class: 'logo' }, 'Beat', h('b', null, 'Forge')), fileBtn, editBtn, projIn, midiIn,
       h('div', { class: 'tb-group' }, patBtn, songBtn), h('div', { class: 'tb-group' }, play, stop, rec, metro),
-      h('div', { class: 'tb-group col' }, tempo, h('span', { class: 'tb-l' }, 'BPM')), time,
+      h('div', { class: 'tb-group col' }, tempo, h('span', { class: 'tb-l' }, 'BPM')), tapB, time,
       h('div', { class: 'tb-group' }, prevP, patSel, nextP, addP, patMenu),
       h('div', { class: 'tb-group wins' }, winBtn('playlist', 'Playlist', 'F5'), winBtn('rack', 'Channel rack', 'F6'), winBtn('piano', 'Piano roll', 'F7'), winBtn('mixer', 'Mixer', 'F9'), winBtn('browser', 'Browser', 'F8')),
       h('div', { class: 'tb-group right' }, h('div', { class: 'tb-group col' }, octBox, h('span', { class: 'tb-l' }, 'Keys')), midiBtn, master, meter)),

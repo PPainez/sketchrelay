@@ -173,11 +173,15 @@ class Sampler {
     if (this.p.reverse) return s.rev || (s.rev = reverseBuffer(s.buffer));
     return s.buffer;
   }
-  noteOn(time, key, vel, dur, id) {
+  rate(key) { const p = this.p; return Math.pow(2, ((p.keytrack ? key - p.root : 0) + p.semi + p.fine / 100) / 12); }
+  noteOn(time, key, vel, dur, id, opt) {
     const b = this.buf(); if (!b) return null;
     const c = this.ctx, p = this.p; time = Math.max(time, c.currentTime); id = id ?? ('s' + (++VID));
     const src = c.createBufferSource(); src.buffer = b;
-    src.playbackRate.value = Math.pow(2, ((p.keytrack ? key - p.root : 0) + p.semi + p.fine / 100) / 12);
+    const r1 = this.rate(key);
+    if (opt?.porta > 0 && this.lastKey != null && p.keytrack) { src.playbackRate.setValueAtTime(this.rate(this.lastKey), time); src.playbackRate.exponentialRampToValueAtTime(r1, time + opt.porta); }
+    else src.playbackRate.value = r1;
+    this.lastKey = key;
     let node = src;
     if (p.cutoff < 19900) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = p.cutoff; f.Q.value = p.res; src.connect(f); node = f; }
     const gn = c.createGain(); node.connect(gn); gn.connect(this.output);
@@ -185,7 +189,7 @@ class Sampler {
     gn.gain.setValueAtTime(0, time); gn.gain.linearRampToValueAtTime(pk, time + a);
     if (p.sustain < 1 && p.decay > 0) gn.gain.setTargetAtTime(pk * p.sustain, time + a, p.decay / 4);
     src.start(time, Math.min(b.duration - 0.001, p.start * b.duration));
-    const v = { src, g: gn, ended: false }; v.kill = t => this.release(v, t, 0.01);
+    const v = { src, g: gn, ended: false, key, t0: time }; v.kill = t => this.release(v, t, 0.01);
     this.voices.set(id, v);
     if (p.choke > 0) { this.env.choke(p.choke, time, v); v.unreg = this.env.regChoke(p.choke, v); }
     src.onended = () => { v.ended = true; this.voices.delete(id); v.unreg?.(); try { gn.disconnect(); } catch { /* */ } };
@@ -201,6 +205,12 @@ class Sampler {
     try { v.src.stop(v.stopAt); } catch { /* */ }
   }
   noteOff(id, t) { const v = this.voices.get(id); if (v) this.release(v, t ?? this.ctx.currentTime); }
+  // Slide note: sounding voices glide to `key` over `dur` seconds.
+  slide(time, key, dur) {
+    if (!this.p.keytrack) return; const r = this.rate(key);
+    for (const v of this.voices.values()) { if (v.ended || v.t0 > time + 1e-4 || (v.stopAt != null && v.stopAt <= time)) continue; const pr = v.src.playbackRate; try { pr.cancelAndHoldAtTime(time); } catch { pr.setValueAtTime(this.rate(v.key), time); } pr.exponentialRampToValueAtTime(r, time + Math.max(0.01, dur)); v.key = key; }
+    this.lastKey = key;
+  }
   panic() { for (const v of this.voices.values()) this.release(v, this.ctx.currentTime, 0.01); }
   dispose() { this.panic(); setTimeout(() => { try { this.output.disconnect(); } catch { /* */ } }, 100); }
 }
@@ -238,7 +248,8 @@ class WSynth {
     const f = this.full(ch), s = JSON.stringify(f);
     if (s !== this.sig) { this.sig = s; this.node.port.postMessage({ type: 'params', params: f }); this.cho?.setAll({ wet: f.chorus || 0 }); }
   }
-  noteOn(t, key, vel, dur, id) { id = id ?? ('n' + (++VID)); this.node.port.postMessage({ type: 'on', time: t, note: key, vel, dur: dur ?? -1, id }); return id; }
+  noteOn(t, key, vel, dur, id, opt) { id = id ?? ('n' + (++VID)); this.node.port.postMessage({ type: 'on', time: t, note: key, vel, dur: dur ?? -1, id, porta: opt?.porta || 0 }); return id; }
+  slide(t, key, dur) { this.node.port.postMessage({ type: 'slide', time: t, note: key, dur }); }
   noteOff(id, t) { this.node.port.postMessage({ type: 'off', id, time: t ?? this.ctx.currentTime }); }
   panic() { this.node.port.postMessage({ type: 'panic' }); }
   dispose() { this.node.port.postMessage({ type: 'kill' }); try { this.node.disconnect(); } catch { /* */ } this.cho?.dispose(); try { this.output.disconnect(); } catch { /* */ } }

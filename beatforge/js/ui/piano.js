@@ -2,15 +2,16 @@
 import { h, select, fitCanvas, rrect, noteName, isBlack, clamp, hint, popup, NOTES } from '../util.js';
 import { win } from './windows.js';
 import { STEP, BEAT, BAR, patLen } from '../state.js';
+import { SCALES, chordName, PROGRESSIONS, progression, riff } from '../theory.js';
+import { toggle, toast } from '../util.js';
 
 const SNAPS = [['Bar', BAR], ['Beat', BEAT], ['1/2 beat', 48], ['Step (1/4 beat)', STEP], ['1/2 step', 12], ['1/3 beat', 32], ['1/6 beat', 16], ['None', 1]];
 const CHORDS = { 'No chord': [0], Major: [0, 4, 7], Minor: [0, 3, 7], Dim: [0, 3, 6], Aug: [0, 4, 8], Sus2: [0, 2, 7], Sus4: [0, 5, 7], Maj7: [0, 4, 7, 11], Min7: [0, 3, 7, 10], Dom7: [0, 4, 7, 10], Min9: [0, 3, 7, 10, 14], Maj9: [0, 4, 7, 11, 14], Power: [0, 7, 12] };
 const KW = 58, RH = 22, VH = 70;
-const SCALES = { 'No scale': null, Major: [0, 2, 4, 5, 7, 9, 11], Minor: [0, 2, 3, 5, 7, 8, 10], 'Harmonic minor': [0, 2, 3, 5, 7, 8, 11], 'Pentatonic major': [0, 2, 4, 7, 9], 'Pentatonic minor': [0, 3, 5, 7, 10], Blues: [0, 3, 5, 6, 7, 10], Dorian: [0, 2, 3, 5, 7, 9, 10], Phrygian: [0, 1, 3, 5, 7, 8, 10], Lydian: [0, 2, 4, 6, 7, 9, 11], Mixolydian: [0, 2, 4, 5, 7, 9, 10] };
 
 export function initPiano(app) {
   const W = win('piano', 'Piano roll', { def: { x: 70, y: 50, w: 920, h: 500 }, open: false, minW: 420, minH: 240 });
-  const st = { ch: null, sx: 0, sy: 0, ppt: 0.75, rh: 14, snap: STEP, len: STEP, vel: 0.78, chord: 'No chord', tool: 'draw', sel: new Set(), mode: null, dirty: true, clip: null, root: 0, scale: 'No scale' };
+  const st = { ch: null, sx: 0, sy: 0, ppt: 0.75, rh: 14, snap: STEP, len: STEP, vel: 0.78, chord: 'No chord', tool: 'draw', sel: new Set(), mode: null, dirty: true, clip: null, root: 0, scale: 'No scale', slide: false, porta: false };
   const chSel = h('select', { class: 'sel sm' }); chSel.onchange = () => { st.ch = chSel.value; st.sel.clear(); app.p.sel = st.ch; app.touch('sel'); };
   chSel.addEventListener('keydown', e => e.stopPropagation());
   const snapSel = select(SNAPS.map(s => [s[0], s[1]]), STEP, v => { st.snap = +v; }, 'sm');
@@ -21,6 +22,9 @@ export function initPiano(app) {
     tb('draw', '✎', 'Draw — click to add, drag to move, drag the right edge to resize, right-click to delete'), tb('erase', '⌫', 'Erase'), tb('select', '⬚', 'Select (or hold Ctrl)'),
     h('button', { class: 'tbtn', title: 'Quantize (Ctrl+Q)', onclick: () => quantize() }, 'Q'),
     h('button', { class: 'tbtn tools', title: 'Note tools (legato, chop, arpeggiate, strum, flip…)', onclick: e => toolsMenu(e) }, 'Tools ▾'),
+    (st.slideT = toggle('Slide', false, v => { st.slide = v; if (v) { st.porta = false; st.portaT.set(false); } }, 'Slide notes: notes you draw make held notes glide to their pitch over their length (great for 808s)')),
+    (st.portaT = toggle('Porta', false, v => { st.porta = v; if (v) { st.slide = false; st.slideT.set(false); } }, 'Portamento: notes you draw glide in from the previous note’s pitch')),
+    (st.chordEl = h('span', { class: 'pr-chord', title: 'Chord of the selected notes' }, '')),
     select(NOTES.map((n, i) => [n, i]), 0, v => { st.root = +v; dirty(); }, 'sm'),
     select(Object.keys(SCALES), 'No scale', v => { st.scale = v; dirty(); }, 'sm'),
     h('button', { class: 'tbtn', title: 'Zoom out', onclick: () => zoom(0.8) }, '－'), h('button', { class: 'tbtn', title: 'Zoom in', onclick: () => zoom(1.25) }, '＋'));
@@ -80,10 +84,13 @@ export function initPiano(app) {
       const s = st.sel.has(n);
       c.globalAlpha = 0.45 + 0.55 * n.v; c.fillStyle = s ? '#ffe9a8' : col; rrect(c, x, y + 1, nw, st.rh - 2, 3); c.fill(); c.globalAlpha = 1;
       c.strokeStyle = s ? '#fff' : 'rgba(0,0,0,.45)'; c.lineWidth = 1; c.stroke();
+      if (n.sl) { c.fillStyle = 'rgba(0,0,0,.55)'; c.beginPath(); c.moveTo(x + 2, y + st.rh - 2); c.lineTo(x + Math.min(nw - 2, 12), y + 2); c.lineTo(x + Math.min(nw - 2, 12), y + st.rh - 2); c.fill(); }
+      if (n.po) { c.fillStyle = 'rgba(0,0,0,.6)'; c.beginPath(); c.arc(x + 5, y + st.rh / 2, 3, 0, 7); c.fill(); }
       if (nw > 26 && st.rh >= 11) { c.fillStyle = 'rgba(0,0,0,.65)'; c.font = '10px system-ui'; c.fillText(noteName(n.k), x + 4, y + st.rh - 4); }
     }
     if (st.mode === 'select' && st.box) { const b = st.box; c.fillStyle = 'rgba(120,170,255,.15)'; c.strokeStyle = '#8ab4ff'; c.fillRect(b.x, b.y, b.w, b.h); c.strokeRect(b.x + 0.5, b.y + 0.5, b.w, b.h); }
     const ph = app.patternPlayhead(p.id, pos); if (ph != null) { c.fillStyle = '#7dffa1'; c.fillRect(Math.round(gx(ph)), RH, 2, GH); }
+    { const cn = st.sel.size > 1 ? chordName([...st.sel].map(n => n.k)) : ''; if (st.chordEl.textContent !== cn) st.chordEl.textContent = cn; }
     c.restore();
     // ruler
     c.fillStyle = '#14181d'; c.fillRect(0, 0, w, RH); c.fillStyle = '#9aa4b1'; c.font = '11px system-ui';
@@ -125,7 +132,7 @@ export function initPiano(app) {
       st.vel = n.v;
     } else {
       st.sel.clear(); const ts = Math.max(0, snapF(t));
-      const kk = toScale(k), added = CHORDS[st.chord].map(iv => ({ t: ts, d: st.len, k: clamp(toScale(kk + iv), 0, 127), v: st.vel }));
+      const kk = toScale(k), added = CHORDS[st.chord].map(iv => ({ t: ts, d: st.len, k: clamp(toScale(kk + iv), 0, 127), v: st.vel, ...(st.slide ? { sl: 1 } : st.porta ? { po: 1 } : {}) }));
       notes().push(...added); added.forEach(a => st.sel.add(a));
       added.forEach(a => app.engine.previewNote(st.ch, a.k, a.v, 0.2));
       drag = { mode: 'move', t0: ts, k0: k, n: added[0], orig: new Map(added.map(m => [m, { t: m.t, d: m.d, k: m.k }])), lastK: k, created: true };
@@ -187,9 +194,50 @@ export function initPiano(app) {
       { label: 'Transpose down an octave', fn: op(a => a.forEach(n => { n.k = clamp(n.k - 12, 0, 127); })) },
       SCALES[st.scale] ? { label: 'Snap notes to ' + NOTES[st.root] + ' ' + st.scale, fn: op(a => a.forEach(n => { n.k = toScale(n.k); })) } : null,
       '-',
+      { label: 'Make slide notes', fn: op(a => a.forEach(n => { n.sl = 1; delete n.po; })) },
+      { label: 'Make portamento notes', fn: op(a => a.forEach(n => { n.po = 1; delete n.sl; })) },
+      { label: 'Clear slide / porta', fn: op(a => a.forEach(n => { delete n.sl; delete n.po; })) },
+      '-',
+      { label: '♫ Chord progression…', fn: () => chordTool() },
+      { label: '✦ Riff generator…', fn: () => riffTool() },
+      '-',
       { label: 'Select all', key: 'Ctrl+A', fn: () => { notes().forEach(n => st.sel.add(n)); dirty(); } },
       { label: 'Delete', key: 'Del', fn: () => { del(target()); app.commit('notes'); } }
     ]);
+  }
+  function dialog(title, body, onApply, applyLabel = 'Insert') {
+    const ok = h('button', { class: 'btn pri' }, applyLabel), cancel = h('button', { class: 'btn' }, 'Close');
+    const ov = h('div', { class: 'dlg-ov' }, h('div', { class: 'dlg tooldlg' }, h('div', { class: 'dlg-t' }, title), body, h('div', { class: 'dlg-row' }, cancel, ok)));
+    document.body.append(ov); cancel.onclick = () => ov.remove(); ok.onclick = () => { onApply(); };
+    ov.addEventListener('keydown', e => e.stopPropagation());
+    return ov;
+  }
+  const row = (label, el) => h('label', { class: 'dlg-field' }, h('span', null, label), el);
+  function chordTool() {
+    if (!st.ch) return;
+    const progs = Object.keys(PROGRESSIONS);
+    const f = { prog: progs[0], root: st.root, size: 3, bars: 1, oct: 4, bass: true, replace: true };
+    const progSel = select(progs, f.prog, v => { f.prog = v; }, ''), rootSel = select(NOTES.map((n, i) => [n, i]), f.root, v => { f.root = +v; }, '');
+    const sizeSel = select([['Triads', 3], ['7th chords', 4], ['9th chords', 5]], 3, v => { f.size = +v; }, ''), barsSel = select([['2 beats', 0.5], ['1 bar', 1], ['2 bars', 2]], 1, v => { f.bars = +v; }, '');
+    const octSel = select([['C3', 3], ['C4', 4], ['C5', 5]], 4, v => { f.oct = +v; }, '');
+    const bassT = toggle('Add bass note', true, v => { f.bass = v; }), repT = toggle('Replace notes', true, v => { f.replace = v; });
+    const make = () => { const P = PROGRESSIONS[f.prog]; return progression({ root: f.root, scale: P.scale, deg: P.deg, size: f.size, barsPer: f.bars, octave: f.oct, bass: f.bass }); };
+    const ov = dialog('Chord progression', h('div', { class: 'dlg-form' }, row('Progression', progSel), row('Key', rootSel), row('Chords', sizeSel), row('Length each', barsSel), row('Octave', octSel), h('div', { class: 'dlg-field' }, bassT, repT),
+      h('button', { class: 'btn sm', onclick: () => { const ns = make(), byT = {}; ns.forEach(n => (byT[n.t] ||= []).push(n)); Object.values(byT).forEach((g, i) => setTimeout(() => g.forEach(n => app.engine.previewNote(st.ch, n.k, 0.6, 0.45)), i * 500)); } }, '▶ Preview')), () => {
+      const arr = notes(), ns = make(); if (f.replace) arr.length = 0; arr.push(...ns); st.sel = new Set(ns); app.commit('notes'); ov.remove(); toast('Inserted ' + f.prog.split('(')[0].trim());
+    });
+  }
+  function riffTool() {
+    if (!st.ch) return;
+    const f = { root: st.root, scale: st.scale !== 'No scale' ? st.scale : 'Minor', bars: 2, step: 24, density: 0.65, oct: 5, range: 1, replace: true, seed: Math.floor(Math.random() * 1e9) };
+    const make = () => riff({ root: f.root, scale: f.scale, bars: f.bars, octave: f.oct, step: f.step, density: f.density, range: f.range, seed: f.seed });
+    const rootSel = select(NOTES.map((n, i) => [n, i]), f.root, v => { f.root = +v; }, ''), scSel = select(Object.keys(SCALES).filter(k => SCALES[k]), f.scale, v => { f.scale = v; }, '');
+    const barsSel = select([['1 bar', 1], ['2 bars', 2], ['4 bars', 4]], 2, v => { f.bars = +v; }, ''), stepSel = select([['1/16', 24], ['1/8', 48], ['1/8 triplet', 32]], 24, v => { f.step = +v; }, '');
+    const denSel = select([['Sparse', 0.35], ['Medium', 0.65], ['Busy', 0.9]], 0.65, v => { f.density = +v; }, ''), octSel = select([['C4', 4], ['C5', 5], ['C6', 6]], 5, v => { f.oct = +v; }, '');
+    const rngSel = select([['1 octave', 0], ['2 octaves', 1]], 1, v => { f.range = +v; }, ''), repT = toggle('Replace notes', true, v => { f.replace = v; });
+    const apply = () => { const arr = notes(), ns = make(); if (f.replace) arr.length = 0; arr.push(...ns); st.sel = new Set(ns); app.commit('notes'); };
+    dialog('Riff generator', h('div', { class: 'dlg-form' }, row('Key', rootSel), row('Scale', scSel), row('Length', barsSel), row('Rhythm', stepSel), row('Density', denSel), row('Octave', octSel), row('Range', rngSel), h('div', { class: 'dlg-field' }, repT),
+      h('div', { class: 'fx-tip' }, 'Each press of Generate rolls a new riff into the pattern (Ctrl+Z to go back).')), () => { f.seed = Math.floor(Math.random() * 1e9); apply(); if (!app.engine.playing) app.engine.play(); }, '🎲 Generate');
   }
   function groups(a) { const m = new Map(); for (const n of a) { if (!m.has(n.t)) m.set(n.t, []); m.get(n.t).push(n); } return [...m.values()].filter(g => g.length > 1); }
   function arp(a, mode) {
@@ -235,6 +283,8 @@ export function initPiano(app) {
     dirty();
   });
   W.onResize(dirty);
+  W.body.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+  W.body.addEventListener('drop', e => { const f = [...(e.dataTransfer?.files || [])].find(f => /\.midi?$/i.test(f.name)); if (!f || !st.ch) return; e.preventDefault(); e.stopPropagation(); app.importMidiFile(f, st.ch); });
   refreshChannels();
   function frame(pos) { if (!W.isOpen()) return; if (st.dirty || pos) { draw(pos); st.dirty = false; } }
   return { W, open, frame };

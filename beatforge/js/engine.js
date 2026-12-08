@@ -4,6 +4,7 @@ import { createInstrument } from './instruments.js';
 import { PPQ, BEAT, BAR, patLen, songLen, getPat, collectEvents, swingOff } from './state.js';
 import { scheduleAuto } from './automation.js';
 
+export const PORTA = 0.09; // seconds, portamento glide for porta-flagged notes
 let workletCode = null;
 export async function loadWorklet(ctx) {
   if (!workletCode) {
@@ -162,12 +163,13 @@ export class Engine {
     this.pvg = this.ctx.createGain(); this.pvg.gain.value = 0.8; this.pvg.connect(this.graph.preview);
   }
   spt(bpm) { return 60 / ((bpm ?? this.app.p.bpm) * PPQ); }
-  loopLen() { const p = this.app.p; return p.mode === 'song' ? songLen(p) : patLen(getPat(p, p.cur)); }
+  // Looping range in content ticks: the song (or its loop region) in song mode, the pattern otherwise.
+  loopInfo() { const p = this.app.p; if (p.mode === 'song') { if (p.loop && p.loop.b > p.loop.a) return { A: p.loop.a, L: p.loop.b - p.loop.a }; return { A: 0, L: songLen(p) }; } return { A: 0, L: patLen(getPat(p, p.cur)) }; }
   play() {
     if (this.playing) return;
     if (this.ctx.state !== 'running') this.ctx.resume();
     const p = this.app.p; this.playing = true;
-    const start = p.mode === 'song' ? Math.min(p.songPos || 0, songLen(p) - 1) : 0;
+    const li = this.loopInfo(); let start = p.mode === 'song' ? (p.songPos || 0) : 0; if (start < li.A || start >= li.A + li.L) start = li.A;
     this.anchorTick = start; this.anchorTime = this.ctx.currentTime + 0.05; this.schedTick = start; this.first = true;
     this.timer = setInterval(() => this.tick(), 25); this.tick(); this.graph.resync();
     this.app.emit('transport');
@@ -187,9 +189,9 @@ export class Engine {
     this.schedule(this.schedTick, until); this.schedTick = until; this.first = false;
   }
   schedule(a, b) {
-    const p = this.app.p, L = this.loopLen(); let s = a;
+    const p = this.app.p, { A, L } = this.loopInfo(); let s = a;
     while (s < b) {
-      const li = Math.floor(s / L), e = Math.min(b, (li + 1) * L), off = li * L;
+      const li = Math.floor((s - A) / L), e = Math.min(b, A + (li + 1) * L), off = li * L;
       for (const ev of collectEvents(p, p.mode, p.cur, s - off, e - off, this.first && s === a)) this.fire(ev, ev.tick + off);
       if (p.mode === 'song') scheduleAuto(this.graph, p, s - off, e - off, t => this.timeOf(t + off), this.first && s === a, this.graph.autoSet);
       if (this.metro) for (let t = Math.ceil(s / BEAT) * BEAT; t < e; t += BEAT) this.click(this.timeOf(t), (t - off) % BAR === 0);
@@ -201,7 +203,8 @@ export class Engine {
     const c = this.graph.chans.get(ev.ch); if (!c) return;
     const spt = this.spt(), t = this.timeOf(abs + swingOff(this.app.p, ev.tick));
     if (ev.kind === 'clip') c.inst.playClip?.(t, ev.off * spt, ev.dur * spt);
-    else c.inst.noteOn(t, ev.key + (c.ch.pitch || 0), ev.vel, ev.dur * spt);
+    else if (ev.sl) c.inst.slide?.(t, ev.key + (c.ch.pitch || 0), ev.dur * spt);
+    else c.inst.noteOn(t, ev.key + (c.ch.pitch || 0), ev.vel, ev.dur * spt, undefined, ev.po ? { porta: PORTA } : undefined);
   }
   click(t, accent) {
     const c = this.ctx, o = c.createOscillator(), g = c.createGain(); o.frequency.value = accent ? 1760 : 1100;
@@ -212,7 +215,7 @@ export class Engine {
   pos() {
     if (!this.playing) return null;
     const abs = Math.max(this.anchorTick, this.anchorTick + (this.ctx.currentTime - this.anchorTime) / this.spt());
-    const L = this.loopLen(); return { abs, tick: abs % L, len: L };
+    const { A, L } = this.loopInfo(); return { abs, tick: A + (((abs - A) % L) + L) % L, len: L };
   }
   setTempo(bpm) {
     const p = this.app.p;
@@ -276,14 +279,17 @@ export async function renderProject(app, { mode = 'song', loops = 4, tail = 3 } 
   for (const e of evs) {
     const ch = byId.get(e.ch); if (!ch || !synth(ch.type) || e.kind !== 'note') continue;
     let arr = pre.get(ch.id); if (!arr) pre.set(ch.id, arr = []);
-    arr.push({ type: 'on', time: (e.tick + swingOff(p, e.tick)) * spt, note: e.key + (ch.pitch || 0), vel: e.vel, dur: e.dur * spt, id: 'r' + (n++) });
+    const tt = (e.tick + swingOff(p, e.tick)) * spt;
+    arr.push(e.sl ? { type: 'slide', time: tt, note: e.key + (ch.pitch || 0), dur: e.dur * spt } : { type: 'on', time: tt, note: e.key + (ch.pitch || 0), vel: e.vel, dur: e.dur * spt, id: 'r' + (n++), porta: e.po ? PORTA : 0 });
   }
   const g = new Graph(oc, p, app.samples, { offline: true, pre });
   if (mode === 'song') { scheduleAuto(g, p, 0, L, t => t * spt, false, g.autoSet); }
   for (const e of evs) {
     const c = g.chans.get(e.ch); if (!c || synth(c.type)) continue;
     const t = (e.tick + swingOff(p, e.tick)) * spt;
-    if (e.kind === 'clip') c.inst.playClip?.(t, e.off * spt, e.dur * spt); else c.inst.noteOn(t, e.key + (c.ch.pitch || 0), e.vel, e.dur * spt);
+    if (e.kind === 'clip') c.inst.playClip?.(t, e.off * spt, e.dur * spt);
+    else if (e.sl) c.inst.slide?.(t, e.key + (c.ch.pitch || 0), e.dur * spt);
+    else c.inst.noteOn(t, e.key + (c.ch.pitch || 0), e.vel, e.dur * spt, undefined, e.po ? { porta: PORTA } : undefined);
   }
   return oc.startRendering();
 }

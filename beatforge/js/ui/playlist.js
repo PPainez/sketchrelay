@@ -97,6 +97,7 @@ export function initPlaylist(app) {
     c.fillStyle = '#14181d'; c.fillRect(0, 0, w, RH); c.font = '11px system-ui';
     const lbl = st.ppt * BAR >= 28 ? 1 : st.ppt * BAR >= 10 ? 4 : 8;
     for (let b = Math.floor(t0 / BAR); b * BAR <= t1; b++) { const x = t2x(b * BAR); c.fillStyle = '#3a424c'; c.fillRect(x, RH - 7, 1, 7); if (b % lbl === 0) { c.fillStyle = '#9aa4b1'; c.fillText(String(b + 1), x + 3, 15); } }
+    if (app.p.loop) { const la = t2x(app.p.loop.a), lb = t2x(app.p.loop.b); c.fillStyle = 'rgba(125,255,161,.22)'; c.fillRect(la, 0, lb - la, RH); c.fillStyle = 'rgba(125,255,161,.06)'; c.fillRect(la, RH, lb - la, H); c.fillStyle = '#7dffa1'; c.fillRect(la, 0, 2, RH); c.fillRect(lb - 2, 0, 2, RH); }
     const sp = t2x(app.p.songPos || 0); c.fillStyle = '#f2a541'; c.beginPath(); c.moveTo(sp - 5, 0); c.lineTo(sp + 5, 0); c.lineTo(sp, 8); c.fill();
     if (pos && app.p.mode === 'song') { const x = t2x(pos.tick); c.fillStyle = '#7dffa1'; c.fillRect(Math.round(x), 0, 2, H); }
     if (app.p.mode !== 'song') { const msg = 'Pattern mode — press SONG to play this arrangement'; c.font = '600 10px system-ui'; const tw = c.measureText(msg).width + 14; c.fillStyle = '#3a2a14'; rrect(c, w - tw - 6, 3, tw, 17, 8); c.fill(); c.fillStyle = '#ffb766'; c.fillText(msg, w - tw + 1, 15); }
@@ -106,7 +107,7 @@ export function initPlaylist(app) {
   cv.addEventListener('contextmenu', e => e.preventDefault());
   cv.addEventListener('pointerdown', e => {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; cv.setPointerCapture(e.pointerId);
-    if (y < RH) { drag = { mode: 'pos' }; setPos(x); return; }
+    if (y < RH) { if (e.button === 2) { app.p.loop = null; app.commit('loop'); dirty(); return; } drag = { mode: 'pos', x0: x }; setPos(x); return; }
     const cl = hitClip(x, y), tr = clamp(y2tr(y), 0, app.p.playlist.tracks.length - 1), t = x2t(x);
     if (e.button === 2) { drag = { mode: 'erase' }; if (cl) del([cl]); return; }
     if (e.ctrlKey || e.metaKey) { drag = { mode: 'select', x0: x, y0: y }; if (!e.shiftKey) st.sel.clear(); return; }
@@ -130,7 +131,9 @@ export function initPlaylist(app) {
   cv.addEventListener('pointermove', e => {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (!drag) { const cl = y > RH ? hitClip(x, y) : null; cv.style.cursor = cl && x > t2x(cl.start + cl.len) - 7 ? 'ew-resize' : cl && x < t2x(cl.start) + 6 ? 'w-resize' : cl ? 'move' : 'default'; if (cl) hint(clipLabel(cl) + ' — drag to move, Shift-drag to copy, edges to resize, right-click to delete'); return; }
+    if (drag.mode === 'pos' && Math.abs(x - drag.x0) > 6) drag.mode = 'loop';
     if (drag.mode === 'pos') { setPos(x); return; }
+    if (drag.mode === 'loop') { const g = Math.max(BEAT, st.snap), a0 = x2t(Math.min(drag.x0, x)), b0 = x2t(Math.max(drag.x0, x)); app.p.loop = { a: Math.max(0, Math.floor(a0 / g) * g), b: Math.max(g, Math.ceil(b0 / g) * g) }; app.p.songPos = app.p.loop.a; hint(`Loop bars ${app.p.loop.a / BAR + 1} – ${app.p.loop.b / BAR + 1} (right-click the ruler to clear)`); dirty(); return; }
     if (drag.mode === 'erase') { const cl = hitClip(x, y); if (cl) del([cl]); return; }
     if (drag.mode === 'select') { const b = { x: Math.min(drag.x0, x), y: Math.min(drag.y0, y), w: Math.abs(x - drag.x0), h: Math.abs(y - drag.y0) }; st.box = b; st.sel.clear(); for (const c of app.p.playlist.clips) { const cx = t2x(c.start), cy = tr2y(c.track); if (cx + c.len * st.ppt >= b.x && cx <= b.x + b.w && cy + st.th >= b.y && cy <= b.y + b.h) st.sel.add(c); } dirty(); return; }
     const t = x2t(x), tr = y2tr(y), snap = st.snap, d = Math.round((t - drag.t0) / snap) * snap;
@@ -145,7 +148,7 @@ export function initPlaylist(app) {
     }
     dirty();
   });
-  const up = () => { if (!drag) return; if (drag.mode !== 'select') app.commit(drag.mode === 'pos' ? 'songpos' : 'playlist'); drag = null; st.box = null; dirty(); };
+  const up = () => { if (!drag) return; if (drag.mode !== 'select') app.commit(drag.mode === 'pos' ? 'songpos' : drag.mode === 'loop' ? 'loop' : 'playlist'); if (drag.mode === 'loop' && app.engine.playing && app.p.mode === 'song') app.engine.restart(); drag = null; st.box = null; dirty(); };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   function clipMenu(cl, e) {
     const pat = cl.kind === 'pattern' ? getPat(app.p, cl.ref) : null, au = cl.kind === 'auto' ? app.p.autos.find(a => a.id === cl.ref) : null;

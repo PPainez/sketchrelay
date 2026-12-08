@@ -88,7 +88,7 @@ export function collectEvents(p, mode, curId, a, b, first) {
         let r = Math.max(0, Math.floor((from - base - n.t) / PL));
         for (; ; r++) {
           const t = base + r * PL + n.t; if (t >= to) break;
-          if (t >= from && t >= lo && t < hi) out.push({ kind: 'note', tick: t, ch: chId, key: n.k, vel: n.v, dur: n.d });
+          if (t >= from && t >= lo && t < hi) out.push({ kind: 'note', tick: t, ch: chId, key: n.k, vel: n.v, dur: n.d, sl: n.sl, po: n.po });
           if (PL <= 0) break;
         }
       }
@@ -96,7 +96,7 @@ export function collectEvents(p, mode, curId, a, b, first) {
   };
   if (mode !== 'song') {
     const pat = getPat(p, curId); if (!pat) return out;
-    for (const chId in pat.notes) for (const n of pat.notes[chId]) if (n.t >= a && n.t < b) out.push({ kind: 'note', tick: n.t, ch: chId, key: n.k, vel: n.v, dur: n.d });
+    for (const chId in pat.notes) for (const n of pat.notes[chId]) if (n.t >= a && n.t < b) out.push({ kind: 'note', tick: n.t, ch: chId, key: n.k, vel: n.v, dur: n.d, sl: n.sl, po: n.po });
   } else {
     for (const c of p.playlist.clips) {
       if (p.playlist.tracks[c.track]?.mute) continue;
@@ -108,7 +108,7 @@ export function collectEvents(p, mode, curId, a, b, first) {
       }
     }
   }
-  out.sort((x, y) => x.tick - y.tick);
+  out.sort((x, y) => x.tick - y.tick || (x.sl ? 1 : 0) - (y.sl ? 1 : 0));
   return out;
 }
 

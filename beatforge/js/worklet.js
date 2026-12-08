@@ -54,16 +54,21 @@ class BaseSynth extends AudioWorkletProcessor {
     this.port.onmessage = ev => {
       const d = ev.data;
       if (d.type === 'params') this.setP(d.params);
-      else if (d.type === 'on' || d.type === 'off') this.enq(d);
+      else if (d.type === 'on' || d.type === 'off' || d.type === 'slide') this.enq(d);
       else if (d.type === 'panic') { this.vs.length = 0; this.q.clear(); }
       else if (d.type === 'kill') this.alive = false;
     };
   }
   enq(d) {
-    if (d.type === 'on') { this.q.push({ type: 'on', time: d.time, id: d.id, note: d.note, vel: d.vel }); if (d.dur > 0) this.q.push({ type: 'off', time: d.time + d.dur, id: d.id }); }
+    if (d.type === 'on') { this.q.push({ type: 'on', time: d.time, id: d.id, note: d.note, vel: d.vel, porta: d.porta || 0 }); if (d.dur > 0) this.q.push({ type: 'off', time: d.time + d.dur, id: d.id }); }
+    else if (d.type === 'slide') this.q.push({ type: 'slide', time: d.time, note: d.note, dur: d.dur });
     else this.q.push({ type: 'off', time: d.time, id: d.id });
   }
   noteOff(e) { for (const v of this.vs) if (v.id === e.id && !v.rel) { v.rel = true; this.release(v); } }
+  // Slide note: every held voice glides to the slide note's pitch over its length.
+  slide(e) { const f = mtof(e.note); for (const v of this.vs) if (!v.rel) { v.tf = f; v.note = e.note; v.gl = Math.max(0.005, e.dur) / 3; } this.lastF = f; }
+  // Portamento: start this voice at the previous note's pitch.
+  porta(v, e) { if (e.porta > 0 && this.lastF) { v.f = this.lastF; v.gl = e.porta / 3; } }
   lfoAdvance(len, rate) { this.lph += rate * len / SR; if (this.lph >= 1) { this.lph -= Math.floor(this.lph); this.lsh = Math.random() * 2 - 1; } }
   process(ins, outs) {
     const out = outs[0]; if (!out || !out.length) return this.alive;
@@ -72,7 +77,7 @@ class BaseSynth extends AudioWorkletProcessor {
       let end = n; const e = this.q.peek();
       if (e) {
         const f = Math.floor((e.time - t0) * SR);
-        if (f <= i) { this.q.shift(); if (e.type === 'on') this.noteOn(e); else this.noteOff(e); continue; }
+        if (f <= i) { this.q.shift(); if (e.type === 'on') this.noteOn(e); else if (e.type === 'slide') this.slide(e); else this.noteOff(e); continue; }
         if (f < n) end = f;
       }
       if (this.vs.length) this.renderBlock(L, R, i, end);
@@ -114,7 +119,7 @@ class Wavecraft extends BaseSynth {
     const p = this.p, f = mtof(e.note);
     if (p.V_mono) {
       const v = this.vs.find(v => !v.rel);
-      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (!(p.V_glide > 0)) v.f = f; v.e1.st = 0; v.e2.st = 0; this.lastF = f; return; }
+      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (e.porta > 0) v.gl = e.porta / 3; else if (!(p.V_glide > 0)) v.f = f; v.e1.st = 0; v.e2.st = 0; this.lastF = f; return; }
     }
     const poly = p.V_mono ? 1 : Math.max(1, (p.V_poly | 0) || 8);
     let act = 0; for (const v of this.vs) if (!v.rel) act++;
@@ -127,7 +132,7 @@ class Wavecraft extends BaseSynth {
       oa: { a: null, b: null, x: 0, inc: 0, lvl: 0 }, ob: { a: null, b: null, x: 0, inc: 0, lvl: 0 }, fc: { a1: 0, a2: 0, a3: 0, k: 2 }
     };
     for (let u = 1; u < 8; u++) { v.pa[u] = Math.random(); v.pb[u] = Math.random(); }
-    this.lastF = f; this.vs.push(v);
+    this.porta(v, e); this.lastF = f; this.vs.push(v);
   }
   release(v) { v.e1.st = 3; v.e2.st = 3; }
   renderBlock(L, R, i0, i1) {
@@ -146,7 +151,7 @@ class Wavecraft extends BaseSynth {
   }
   voice(v, L, R, b, be, lfo, raw, dest) {
     const p = this.p, N = WT_N;
-    if (p.V_glide > 0) { const c = Math.exp(-(be - b) / (p.V_glide * SR)); v.f = v.tf + (v.f - v.tf) * c; } else v.f = v.tf;
+    const gt = v.gl || p.V_glide; if (gt > 0) { const c = Math.exp(-(be - b) / (gt * SR)); v.f = v.tf + (v.f - v.tf) * c; } else v.f = v.tf;
     const e2v = v.e2.v;
     const bf = v.f * Math.pow(2, ((dest === 3 ? lfo * 2 : 0) + (p.E2_pitch || 0) * e2v) / 12);
     const wtm = (dest === 1 ? lfo : 0) + (p.E2_wt || 0) * e2v;
@@ -219,14 +224,14 @@ class Zenith extends BaseSynth {
     const p = this.p, f = mtof(e.note);
     if (p.mono) {
       const v = this.vs.find(v => !v.rel);
-      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (!(p.porta > 0)) v.f = f; for (const s of v.ps) { s.ae.st = 0; s.fe.st = 0; s.ie = 1; s.pv = 1; } this.lastF = f; return; }
+      if (v) { v.id = e.id; v.note = e.note; v.vel = e.vel; v.tf = f; if (e.porta > 0) v.gl = e.porta / 3; else if (!(p.porta > 0)) v.f = f; for (const s of v.ps) { s.ae.st = 0; s.fe.st = 0; s.ie = 1; s.pv = 1; } this.lastF = f; return; }
     }
     const poly = p.mono ? 1 : 12; let act = 0; for (const v of this.vs) if (!v.rel) act++;
     if (act >= poly) for (const v of this.vs) if (!v.rel) { v.rel = true; v.fast = true; this.release(v); break; }
     if (this.vs.length > 40) this.vs.shift();
     const v = { id: e.id, note: e.note, vel: e.vel, f: (p.porta > 0 && this.lastF) ? this.lastF : f, tf: f, rel: false, fast: false, ps: [] };
     for (let i = 0; i < 4; i++) v.ps.push({ ph: 0, ph2: 0, ss: Float64Array.from(SS, () => Math.random()), fs: new Float64Array(4), fe: { st: 0, v: 0 }, ae: { st: 0, v: 0 }, ie: 1, pv: 1, fc: { a1: 0, a2: 0, a3: 0, k: 2 } });
-    this.lastF = f; this.vs.push(v);
+    this.porta(v, e); this.lastF = f; this.vs.push(v);
   }
   release(v) { for (const s of v.ps) { s.ae.st = 3; s.fe.st = 3; } }
   renderBlock(L, R, i0, i1) {
@@ -245,7 +250,7 @@ class Zenith extends BaseSynth {
   }
   voice(v, L, R, b, be, vib, cm, trem) {
     const p = this.p;
-    if (p.porta > 0) { const c = Math.exp(-(be - b) / (p.porta * SR)); v.f = v.tf + (v.f - v.tf) * c; } else v.f = v.tf;
+    const gt = v.gl || p.porta; if (gt > 0) { const c = Math.exp(-(be - b) / (gt * SR)); v.f = v.tf + (v.f - v.tf) * c; } else v.f = v.tf;
     const lv = (p.lvl ?? 0.8) * 0.28 * trem;
     for (let j = 0; j < 4; j++) {
       const P = this.parts[j]; if (!P.on) continue; const s = v.ps[j]; if (s.ae.st === 4) continue;
