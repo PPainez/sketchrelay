@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control</title>
+<meta name="description" content="Control: customize your gaming controller. Interactive UI mockup.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 40'%3E%3Cpath fill='%231e90ff' d='M11 2h26c4 0 6 3 7 7l4 22c1 7-5 9-9 5l-6-7c-5-6-13-6-18 0l-6 7c-4 4-10 2-9-5L4 9c1-4 3-7 7-7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="control.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><svg viewBox="0 0 48 40" aria-hidden="true"><use href="#logo"/></svg><span>Control</span></div>
+  <nav id="nav" aria-label="Main"></nav>
+  <div class="status" id="status"></div>
+</aside>
+<main id="main" tabindex="-1"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="gBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3347"/><stop offset=".45" stop-color="#151b2a"/><stop offset="1" stop-color="#090d17"/></linearGradient>
+    <linearGradient id="gRim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6b7896"/><stop offset=".5" stop-color="#2c3750"/><stop offset="1" stop-color="#1a2338"/></linearGradient>
+    <radialGradient id="gStick" cx=".5" cy=".35" r=".7"><stop offset="0" stop-color="#3a445d"/><stop offset="1" stop-color="#121827"/></radialGradient>
+  </defs>
+  <symbol id="logo" viewBox="0 0 48 40"><path fill="currentColor" fill-rule="evenodd" d="M11 2h26c4 0 6 3 7 7l4 22c1 7-5 9-9 5l-6-7c-5-6-13-6-18 0l-6 7c-4 4-10 2-9-5L4 9c1-4 3-7 7-7zM15 10a4.500 4.500 0 1 0 0 9 4.500 4.500 0 0 0 0-9zm18 0a4.500 4.500 0 1 0 0 9 4.500 4.500 0 0 0 0-9z"/></symbol>
+</svg>
+<script src="control.js"></script>
+</body>
+</html>
